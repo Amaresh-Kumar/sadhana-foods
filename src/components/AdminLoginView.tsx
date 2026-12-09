@@ -1,0 +1,258 @@
+import { useState } from 'react';
+import { ArrowLeft, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { BRAND_LOGO_URL } from '../data/defaultSadhana.ts';
+import { loginAdminAccount, setupAdminAccount } from '../lib/sadhanaApi.ts';
+import type { AuthUser } from '../types/sadhana.ts';
+
+interface AdminLoginViewProps {
+  adminConfigured: boolean;
+  currentUser: AuthUser | null;
+  onAuthenticated: (user: AuthUser) => void;
+  onBackToStorefront: () => void;
+}
+
+export function AdminLoginView({
+  adminConfigured,
+  currentUser,
+  onAuthenticated,
+  onBackToStorefront,
+}: AdminLoginViewProps) {
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('Kitchen Manager');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const isSetup = !adminConfigured;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (!email.trim()) {
+      setError('Enter your admin email address.');
+      return;
+    }
+
+    if (isSetup) {
+      if (password.length < 8) {
+        setError('Admin password must be at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await setupAdminAccount({
+          email: email.trim(),
+          name: name.trim() || 'Kitchen Manager',
+          password,
+        });
+        setPassword('');
+        setConfirmPassword('');
+        onAuthenticated(res.user);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not complete admin setup.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!password) {
+      setError('Enter your admin password.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await loginAdminAccount({
+        email: email.trim(),
+        password,
+      });
+      setPassword('');
+      onAuthenticated(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid admin credentials.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section className="py-12 lg:py-20 bg-canvas min-h-[75vh] flex items-center">
+      <div className="max-w-md w-full mx-auto px-4">
+        <button
+          type="button"
+          onClick={onBackToStorefront}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary hover:text-crimson transition-colors mb-5"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Sadhana Foods storefront</span>
+        </button>
+
+        <div className="rounded-xl bg-surface border border-hairline p-6 sm:p-8 shadow-sm">
+          <div className="flex items-center gap-3.5 pb-5 border-b border-hairline">
+            <img
+              src={BRAND_LOGO_URL}
+              alt="Sadhana Foods logo"
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-xl bg-white border border-hairline object-contain p-0.5 shrink-0"
+            />
+            <div>
+              <h1 className="font-display text-2xl font-semibold text-ink leading-tight">
+                {isSetup ? 'Set up admin access' : 'Kitchen admin sign in'}
+              </h1>
+              <p className="text-xs text-ink-muted mt-0.5">
+                {isSetup
+                  ? 'First-run setup · Locks automatically after claiming'
+                  : 'Authorized restaurant managers only'}
+              </p>
+            </div>
+          </div>
+
+          {currentUser && currentUser.role === 'customer' && (
+            <div className="mt-5 p-3 rounded-lg bg-surface-muted border border-hairline text-xs text-ink-secondary leading-relaxed">
+              You are currently signed in as customer{' '}
+              <span className="font-semibold text-ink">{currentUser.name}</span>. Enter
+              manager credentials below to open the Kitchen Admin dashboard.
+            </div>
+          )}
+
+          {isSetup && (
+            <div className="mt-5 p-3.5 rounded-lg bg-surface-muted border border-hairline text-xs text-ink-secondary leading-relaxed">
+              No admin password has been set yet. Choose your manager email and a strong
+              password below to lock and claim the Kitchen Admin portal.
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            <div>
+              <label
+                htmlFor="admin-email"
+                className="block text-xs font-semibold text-ink mb-1.5"
+              >
+                Admin email
+              </label>
+              <input
+                id="admin-email"
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="manager@sadhanafoods.in"
+                required
+                className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors"
+              />
+            </div>
+
+            {isSetup && (
+              <div>
+                <label
+                  htmlFor="admin-name"
+                  className="block text-xs font-semibold text-ink mb-1.5"
+                >
+                  Manager display name
+                </label>
+                <input
+                  id="admin-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  maxLength={80}
+                  className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink"
+                />
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-semibold text-ink mb-1.5"
+              >
+                {isSetup ? 'Create admin password' : 'Admin password'}
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={isSetup ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={isSetup ? 'At least 8 characters' : 'Enter admin password'}
+                  required
+                  minLength={isSetup ? 8 : 1}
+                  className="w-full h-11 pl-3.5 pr-11 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-ink-muted hover:text-ink"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {isSetup && (
+              <div>
+                <label
+                  htmlFor="admin-confirm-password"
+                  className="block text-xs font-semibold text-ink mb-1.5"
+                >
+                  Confirm admin password
+                </label>
+                <input
+                  id="admin-confirm-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter admin password"
+                  required
+                  minLength={8}
+                  className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors"
+                />
+              </div>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-crimson-soft border border-crimson/25 text-xs font-medium text-crimson"
+              >
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[46px] rounded-lg bg-crimson text-white text-sm font-semibold hover:bg-crimson-hover disabled:opacity-60 transition-colors"
+            >
+              {isSetup ? (
+                <ShieldCheck className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
+              <span>
+                {submitting
+                  ? isSetup
+                    ? 'Securing admin portal…'
+                    : 'Verifying…'
+                  : isSetup
+                    ? 'Claim admin account'
+                    : 'Sign in to Kitchen Admin'}
+              </span>
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  );
+}

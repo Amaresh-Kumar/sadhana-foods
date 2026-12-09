@@ -1,0 +1,900 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import jwt from 'jsonwebtoken';
+import { z } from 'zod';
+import {
+  DEFAULT_SETTINGS,
+  DISH_CATEGORIES,
+  INITIAL_MENU,
+  MENU_VERSION,
+  ORDER_STATUSES,
+} from './src/data/defaultSadhana.ts';
+import type { AuthUser, MenuItem, Order, SadhanaState, UserRole } from './src/types/sadhana.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const STATE_FILE = path.join(DATA_DIR, 'sadhana-foods-state.json');
+const AUTH_FILE = path.join(DATA_DIR, 'sadhana-auth.json');
+
+const TOKEN_SECRET =
+  process.env.SESSION_SECRET?.trim() ||
+  process.env.JWT_SECRET?.trim() ||
+  crypto.randomBytes(32).toString('hex');
+
+const TOKEN_EXPIRY_SECONDS = 12 * 60 * 60; // 12 hours
+
+const IMAGE_KEYS = [
+  'biryani',
+  'ambur_biryani',
+  'tandoori_qtr',
+  'tandoori',
+  'tandoori_full',
+  'kabab',
+  'chilli_gobi',
+  'roti',
+  'roti_butter',
+  'naan_plain',
+  'butter_naan',
+  'chicken_curry',
+  'egg_curry',
+  'fried_rice',
+  'egg_fried_rice',
+  'noodles',
+  'egg_noodles',
+] as const;
+
+interface StoredAdminRecord {
+  email: string;
+  name: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface StoredCustomerRecord {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface AuthStore {
+  admin: StoredAdminRecord | null;
+  customers: StoredCustomerRecord[];
+}
+
+interface TokenClaims {
+  sub: string;
+  role: UserRole;
+  name: string;
+}
+
+type AuthedRequest = Request & { authUser?: AuthUser | null };
+
+// Lightweight in-memory rate limiter for authentication routes
+const AUTH_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 20;
+const authAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(req: Request, res: Response, next: NextFunction): void {
+  const key = `${req.ip || 'unknown'}:${req.path}`;
+  const now = Date.now();
+  const entry = authAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    authAttempts.set(key, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+    next();
+    return;
+  }
+  if (entry.count >= AUTH_MAX_ATTEMPTS) {
+    res.status(429).json({
+      error: 'Too many sign-in attempts. Please wait a few minutes and try again.',
+    });
+    return;
+  }
+  entry.count += 1;
+  next();
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function safeEquals(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+// Dummy scrypt hash to keep timing consistent when a customer lookup misses
+const DUMMY_HASH = hashPassword('sadhana-timing-guard-placeholder');
+
+function normalizePhoneDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+function getEnvAdminPasscode(): string {
+  return process.env.ADMIN_PASSCODE?.trim() || '';
+}
+
+function getEnvAdminEmail(): string {
+  return process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
+}
+
+function readAuthStore(): AuthStore {
+  try {
+    if (!fs.existsSync(AUTH_FILE)) {
+      return { admin: null, customers: [] };
+    }
+    const raw = fs.readFileSync(AUTH_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<AuthStore>;
+    return {
+      admin: parsed.admin && typeof parsed.admin === 'object' ? parsed.admin : null,
+      customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    };
+  } catch {
+    return { admin: null, customers: [] };
+  }
+}
+
+function writeAuthStore(store: AuthStore): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tempFile = `${AUTH_FILE}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(store, null, 2), 'utf-8');
+  fs.renameSync(tempFile, AUTH_FILE);
+}
+
+function isAdminConfigured(store: AuthStore): boolean {
+  return Boolean(getEnvAdminPasscode() || store.admin);
+}
+
+function signAuthToken(user: AuthUser): string {
+  const claims: TokenClaims = {
+    sub: user.id,
+    role: user.role,
+    name: user.name,
+  };
+  return jwt.sign(claims, TOKEN_SECRET, {
+    algorithm: 'HS256',
+    expiresIn: TOKEN_EXPIRY_SECONDS,
+  });
+}
+
+function extractBearerUser(req: Request): AuthUser | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice('Bearer '.length).trim();
+  if (!token) return null;
+
+  try {
+    const decoded = jwt.verify(token, TOKEN_SECRET, {
+      algorithms: ['HS256'],
+    }) as jwt.JwtPayload & Partial<TokenClaims>;
+
+    if (!decoded.sub || (decoded.role !== 'customer' && decoded.role !== 'admin')) {
+      return null;
+    }
+
+    const store = readAuthStore();
+    if (decoded.role === 'admin') {
+      if (!isAdminConfigured(store)) return null;
+      const email = getEnvAdminEmail() || store.admin?.email || 'manager@sadhanafoods.local';
+      return {
+        id: 'admin',
+        role: 'admin',
+        name: store.admin?.name || 'Kitchen Manager',
+        email,
+      };
+    }
+
+    const customer = store.customers.find((c) => c.id === decoded.sub);
+    if (!customer) return null;
+    return {
+      id: customer.id,
+      role: 'customer',
+      name: customer.name,
+      phone: customer.phone,
+      email: customer.email,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveOptionalAuth(req: AuthedRequest, _res: Response, next: NextFunction): void {
+  req.authUser = extractBearerUser(req);
+  next();
+}
+
+function requireCustomerOrAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const user = extractBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in to continue.' });
+    return;
+  }
+  req.authUser = user;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const user = extractBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Admin sign-in is required.' });
+    return;
+  }
+  if (user.role !== 'admin') {
+    res.status(403).json({ error: 'Admin access is required for this action.' });
+    return;
+  }
+  req.authUser = user;
+  next();
+}
+
+function scopeStateForUser(state: SadhanaState, user: AuthUser | null | undefined): SadhanaState {
+  if (!user) {
+    return { ...state, orders: [] };
+  }
+  if (user.role === 'admin') {
+    return state;
+  }
+  return {
+    ...state,
+    orders: state.orders.filter((order) => order.customerId === user.id),
+  };
+}
+
+// Validation schemas
+const customerRegisterSchema = z.object({
+  name: z.string().trim().min(2, 'Enter your full name.').max(80),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => normalizePhoneDigits(v).length >= 10 && normalizePhoneDigits(v).length <= 15, {
+      message: 'Enter a valid 10-digit mobile number.',
+    }),
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address.')
+    .max(120)
+    .optional()
+    .or(z.literal('')),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password is too long.'),
+});
+
+const customerLoginSchema = z.object({
+  identifier: z.string().trim().min(3, 'Enter your mobile number or email.').max(120),
+  password: z.string().min(1, 'Enter your password.').max(128),
+});
+
+const adminSetupSchema = z.object({
+  email: z.string().trim().email('Enter a valid admin email address.').max(120),
+  name: z.string().trim().min(2).max(80).optional(),
+  password: z
+    .string()
+    .min(8, 'Admin password must be at least 8 characters.')
+    .max(128, 'Password is too long.'),
+});
+
+const adminLoginSchema = z.object({
+  email: z.string().trim().email('Enter a valid admin email address.').max(120),
+  password: z.string().min(1, 'Enter your admin password.').max(128),
+});
+
+const createOrderSchema = z.object({
+  customer: z.string().trim().min(1).max(80).optional(),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => v.replace(/\D/g, '').length >= 10, {
+      message: 'Please enter a valid 10-digit mobile number.',
+    })
+    .optional(),
+  orderType: z.enum(['Takeaway', 'Dine-in']).default('Takeaway'),
+  notes: z.string().trim().max(240).optional(),
+  items: z
+    .array(
+      z.object({
+        menuItemId: z.number().int().positive(),
+        qty: z.number().int().min(1).max(50),
+      }),
+    )
+    .min(1, 'Your bag is empty.'),
+});
+
+const updateOrderStatusSchema = z.object({
+  status: z.enum(ORDER_STATUSES as [string, ...string[]]),
+});
+
+const createMenuItemSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  category: z.enum(DISH_CATEGORIES as [string, ...string[]]),
+  price: z.number().min(1).max(10000),
+  description: z.string().trim().min(4).max(320),
+  dietary: z.enum(['Veg', 'Egg', 'Non-Veg']).default('Non-Veg'),
+  spiceLevel: z.enum(['Mild', 'Medium', 'Spicy']).default('Medium'),
+  prepMinutes: z.number().int().min(1).max(120).default(15),
+  available: z.boolean().default(true),
+  imageKey: z.enum(IMAGE_KEYS).default('biryani'),
+  highlightNote: z.string().trim().max(40).optional(),
+});
+
+const updateMenuItemSchema = createMenuItemSchema.partial();
+
+const optionalHttpUrlSchema = z
+  .string()
+  .trim()
+  .refine(
+    (u) => {
+      if (u === '') return true;
+      try {
+        const parsed = new URL(u);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'URL must start with http:// or https://' },
+  )
+  .optional();
+
+const updateSettingsSchema = z.object({
+  businessOpen: z.boolean().optional(),
+  phone: z.string().trim().min(6).max(30).optional(),
+  neighborhood: z.string().trim().min(2).max(80).optional(),
+  address: z.string().trim().min(5).max(260).optional(),
+  hours: z.string().trim().min(3).max(100).optional(),
+  tagline: z.string().trim().min(3).max(100).optional(),
+  subTagline: z.string().trim().max(100).optional(),
+  ownlyUrl: optionalHttpUrlSchema,
+  swiggyUrl: optionalHttpUrlSchema,
+  zomatoUrl: optionalHttpUrlSchema,
+});
+
+function defaultState(): SadhanaState {
+  return {
+    menuVersion: MENU_VERSION,
+    menu: INITIAL_MENU.map((item) => ({ ...item })),
+    orders: [],
+    settings: { ...DEFAULT_SETTINGS },
+  };
+}
+
+function readState(): SadhanaState {
+  try {
+    if (!fs.existsSync(STATE_FILE)) {
+      const fresh = defaultState();
+      writeState(fresh);
+      return fresh;
+    }
+    const raw = fs.readFileSync(STATE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<SadhanaState>;
+    const existingOrders = Array.isArray(parsed.orders) ? parsed.orders : [];
+
+    // Automatically upgrade starter menu versions while preserving orders and v2 edits
+    const currentVersion = parsed.menuVersion ?? 1;
+    if (currentVersion < MENU_VERSION) {
+      const defaultById = new Map(INITIAL_MENU.map((item) => [item.id, item]));
+      const migratedMenu =
+        currentVersion >= 2 && Array.isArray(parsed.menu) && parsed.menu.length > 0
+          ? parsed.menu.map((item) => {
+              const official = defaultById.get(item.id);
+              return official ? { ...item, imageKey: official.imageKey } : item;
+            })
+          : INITIAL_MENU.map((item) => ({ ...item }));
+
+      const migrated: SadhanaState = {
+        menuVersion: MENU_VERSION,
+        menu: migratedMenu,
+        orders: existingOrders,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...(parsed.settings ?? {}),
+          subTagline: DEFAULT_SETTINGS.subTagline,
+          priceDisclaimer: DEFAULT_SETTINGS.priceDisclaimer,
+        },
+      };
+      writeState(migrated);
+      return migrated;
+    }
+
+    return {
+      menuVersion: parsed.menuVersion ?? MENU_VERSION,
+      menu: Array.isArray(parsed.menu) && parsed.menu.length > 0 ? parsed.menu : INITIAL_MENU,
+      orders: existingOrders,
+      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+    };
+  } catch {
+    return defaultState();
+  }
+}
+
+function writeState(state: SadhanaState): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tempFile = `${STATE_FILE}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(state, null, 2), 'utf-8');
+  fs.renameSync(tempFile, STATE_FILE);
+}
+
+function resolvePort(): number {
+  const portFlagIdx = process.argv.indexOf('--port');
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const parsed = parseInt(process.argv[portFlagIdx + 1], 10);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  if (process.env.PORT) {
+    const parsed = parseInt(process.env.PORT, 10);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return 3000;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.use((_req, res, next) => {
+    res.removeHeader('X-Frame-Options');
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      success: true,
+      service: 'Sadhana Foods Web Application',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Authentication endpoints (never expose stored credentials or hashes)
+  app.get('/api/auth/status', resolveOptionalAuth, (req: AuthedRequest, res) => {
+    const store = readAuthStore();
+    res.json({
+      authenticated: Boolean(req.authUser),
+      user: req.authUser ?? null,
+      adminConfigured: isAdminConfigured(store),
+    });
+  });
+
+  app.post('/api/auth/customer/register', checkAuthRateLimit, (req, res) => {
+    const parsed = customerRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid registration details.',
+      });
+      return;
+    }
+
+    const phone = normalizePhoneDigits(parsed.data.phone);
+    const email = parsed.data.email?.trim().toLowerCase() || undefined;
+    const store = readAuthStore();
+
+    const phoneExists = store.customers.some((c) => c.phone === phone);
+    const emailExists = email ? store.customers.some((c) => c.email === email) : false;
+    if (phoneExists || emailExists) {
+      res.status(409).json({
+        error: 'An account with this mobile number or email already exists. Please sign in.',
+      });
+      return;
+    }
+
+    const record: StoredCustomerRecord = {
+      id: `cust_${crypto.randomUUID()}`,
+      name: parsed.data.name,
+      phone,
+      email,
+      passwordHash: hashPassword(parsed.data.password),
+      createdAt: new Date().toISOString(),
+    };
+    store.customers = [...store.customers, record];
+    writeAuthStore(store);
+
+    const user: AuthUser = {
+      id: record.id,
+      role: 'customer',
+      name: record.name,
+      phone: record.phone,
+      email: record.email,
+    };
+    const token = signAuthToken(user);
+    res.status(201).json({ token, user });
+  });
+
+  app.post('/api/auth/customer/login', checkAuthRateLimit, (req, res) => {
+    const parsed = customerLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid login details.',
+      });
+      return;
+    }
+
+    const rawId = parsed.data.identifier.trim();
+    const idLower = rawId.toLowerCase();
+    const phoneDigits = normalizePhoneDigits(rawId);
+    const store = readAuthStore();
+
+    const customer = store.customers.find(
+      (c) =>
+        (c.email && c.email === idLower) ||
+        (phoneDigits.length >= 10 && c.phone === phoneDigits),
+    );
+
+    const passwordValid = customer
+      ? verifyPassword(parsed.data.password, customer.passwordHash)
+      : verifyPassword(parsed.data.password, DUMMY_HASH) && false;
+
+    if (!customer || !passwordValid) {
+      res.status(401).json({ error: 'Invalid mobile number/email or password.' });
+      return;
+    }
+
+    const user: AuthUser = {
+      id: customer.id,
+      role: 'customer',
+      name: customer.name,
+      phone: customer.phone,
+      email: customer.email,
+    };
+    const token = signAuthToken(user);
+    res.json({ token, user });
+  });
+
+  app.post('/api/auth/admin/setup', checkAuthRateLimit, (req, res) => {
+    const store = readAuthStore();
+    if (getEnvAdminPasscode() || store.admin) {
+      res.status(409).json({
+        error: 'Admin credentials are already configured.',
+      });
+      return;
+    }
+
+    const parsed = adminSetupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid admin setup details.',
+      });
+      return;
+    }
+
+    const email = parsed.data.email.trim().toLowerCase();
+    const name = parsed.data.name?.trim() || 'Kitchen Manager';
+    store.admin = {
+      email,
+      name,
+      passwordHash: hashPassword(parsed.data.password),
+      createdAt: new Date().toISOString(),
+    };
+    writeAuthStore(store);
+
+    const user: AuthUser = {
+      id: 'admin',
+      role: 'admin',
+      name,
+      email,
+    };
+    const token = signAuthToken(user);
+    res.status(201).json({ token, user });
+  });
+
+  app.post('/api/auth/admin/login', checkAuthRateLimit, (req, res) => {
+    const store = readAuthStore();
+    if (!isAdminConfigured(store)) {
+      res.status(409).json({
+        error: 'Admin account is not set up yet.',
+      });
+      return;
+    }
+
+    const parsed = adminLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid admin login details.',
+      });
+      return;
+    }
+
+    const submittedEmail = parsed.data.email.trim().toLowerCase();
+    const envPasscode = getEnvAdminPasscode();
+    const envEmail = getEnvAdminEmail();
+
+    let authorized = false;
+    let adminName = store.admin?.name || 'Kitchen Manager';
+    let adminEmail = envEmail || store.admin?.email || submittedEmail;
+
+    if (envPasscode) {
+      const passMatch = safeEquals(parsed.data.password, envPasscode);
+      const emailMatch = envEmail
+        ? safeEquals(submittedEmail, envEmail)
+        : store.admin
+          ? safeEquals(submittedEmail, store.admin.email.toLowerCase())
+          : true;
+      authorized = passMatch && emailMatch;
+      adminEmail = envEmail || store.admin?.email || submittedEmail;
+    } else if (store.admin) {
+      const emailMatch = safeEquals(submittedEmail, store.admin.email.toLowerCase());
+      const passMatch = verifyPassword(parsed.data.password, store.admin.passwordHash);
+      authorized = emailMatch && passMatch;
+      adminEmail = store.admin.email;
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Invalid admin email or password.' });
+      return;
+    }
+
+    const user: AuthUser = {
+      id: 'admin',
+      role: 'admin',
+      name: adminName,
+      email: adminEmail,
+    };
+    const token = signAuthToken(user);
+    res.json({ token, user });
+  });
+
+  // State & Storefront routes
+  app.get('/api/state', resolveOptionalAuth, (req: AuthedRequest, res) => {
+    const state = readState();
+    res.json(scopeStateForUser(state, req.authUser));
+  });
+
+  app.post('/api/orders', requireCustomerOrAdmin, (req: AuthedRequest, res) => {
+    const parsed = createOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid order request.',
+      });
+      return;
+    }
+
+    const state = readState();
+    if (!state.settings.businessOpen) {
+      res.status(409).json({
+        error: 'Sadhana Foods is currently closed for new orders. Please check back soon.',
+      });
+      return;
+    }
+
+    const authUser = req.authUser!;
+    const resolvedCustomerName = parsed.data.customer?.trim() || authUser.name || 'Guest';
+    const resolvedPhone = parsed.data.phone?.trim() || authUser.phone || '';
+    if (resolvedPhone.replace(/\D/g, '').length < 10) {
+      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+      return;
+    }
+
+    const lineItems: Order['items'] = [];
+    for (const reqItem of parsed.data.items) {
+      const dish = state.menu.find((m) => m.id === reqItem.menuItemId);
+      if (!dish) {
+        res.status(400).json({ error: 'One or more dishes in your bag no longer exist.' });
+        return;
+      }
+      if (!dish.available) {
+        res.status(409).json({ error: `${dish.name} is currently sold out.` });
+        return;
+      }
+      lineItems.push({
+        menuItemId: dish.id,
+        name: dish.name,
+        qty: reqItem.qty,
+        price: dish.price,
+      });
+    }
+
+    const total = lineItems.reduce((sum, item) => sum + item.price * item.qty, 0);
+    const now = new Date();
+    const order: Order = {
+      id: `SF${now.getTime().toString().slice(-6)}`,
+      customerId: authUser.role === 'customer' ? authUser.id : undefined,
+      items: lineItems,
+      total,
+      status: 'Received',
+      orderType: parsed.data.orderType,
+      customer: resolvedCustomerName,
+      phone: resolvedPhone,
+      notes: parsed.data.notes || undefined,
+      createdAt: now.toISOString(),
+      timeLabel: now.toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }),
+    };
+
+    state.orders = [order, ...state.orders].slice(0, 200);
+    writeState(state);
+    res.status(201).json({ order, state: scopeStateForUser(state, authUser) });
+  });
+
+  // Admin-only mutation routes
+  app.patch('/api/orders/:id/status', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = updateOrderStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid order status.' });
+      return;
+    }
+    const state = readState();
+    const idx = state.orders.findIndex((o) => o.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    state.orders[idx] = {
+      ...state.orders[idx],
+      status: parsed.data.status as Order['status'],
+    };
+    writeState(state);
+    res.json({ order: state.orders[idx], state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.delete('/api/orders/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    const nextOrders = state.orders.filter((o) => o.id !== req.params.id);
+    if (nextOrders.length === state.orders.length) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    state.orders = nextOrders;
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.post('/api/menu', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = createMenuItemSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid dish details.',
+      });
+      return;
+    }
+    const state = readState();
+    const nextId = state.menu.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+    const newDish: MenuItem = {
+      id: nextId,
+      name: parsed.data.name,
+      category: parsed.data.category as MenuItem['category'],
+      price: Math.round(parsed.data.price),
+      description: parsed.data.description,
+      dietary: parsed.data.dietary,
+      spiceLevel: parsed.data.spiceLevel,
+      prepMinutes: parsed.data.prepMinutes,
+      available: parsed.data.available,
+      imageKey: parsed.data.imageKey,
+      highlightNote: parsed.data.highlightNote || undefined,
+    };
+    state.menu = [...state.menu, newDish];
+    writeState(state);
+    res.status(201).json({ item: newDish, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.patch('/api/menu/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid dish ID.' });
+      return;
+    }
+    const parsed = updateMenuItemSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid dish update.',
+      });
+      return;
+    }
+    const state = readState();
+    const idx = state.menu.findIndex((m) => m.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Dish not found.' });
+      return;
+    }
+    const current = state.menu[idx];
+    const updated: MenuItem = {
+      ...current,
+      ...parsed.data,
+      category: (parsed.data.category ?? current.category) as MenuItem['category'],
+      price:
+        parsed.data.price !== undefined ? Math.round(parsed.data.price) : current.price,
+    };
+    state.menu[idx] = updated;
+    writeState(state);
+    res.json({ item: updated, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.delete('/api/menu/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid dish ID.' });
+      return;
+    }
+    const state = readState();
+    const nextMenu = state.menu.filter((m) => m.id !== id);
+    if (nextMenu.length === state.menu.length) {
+      res.status(404).json({ error: 'Dish not found.' });
+      return;
+    }
+    state.menu = nextMenu;
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.post('/api/menu/reset', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    state.menuVersion = MENU_VERSION;
+    state.menu = INITIAL_MENU.map((item) => ({ ...item }));
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.patch('/api/settings', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = updateSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid settings update.',
+      });
+      return;
+    }
+    const state = readState();
+    state.settings = {
+      ...state.settings,
+      ...parsed.data,
+    };
+    writeState(state);
+    res.json({ settings: state.settings, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  const isProd =
+    process.env.NODE_ENV === 'production' &&
+    fs.existsSync(path.resolve(process.cwd(), 'dist/index.html'));
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      configFile: path.resolve(process.cwd(), 'vite.config.ts'),
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath, { index: false, redirect: false }));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const port = resolvePort();
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Sadhana Foods server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Sadhana Foods server:', err);
+  process.exit(1);
+});

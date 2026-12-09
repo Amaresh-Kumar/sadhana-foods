@@ -1,0 +1,5 @@
+APK STATUS: NOT BUILT YET
+
+The current execution environment does not have an Android SDK/Gradle installation or an authenticated Expo EAS account. Therefore, no real APK can be compiled or signed here.
+
+Use BUILD-APK-WINDOWS.bat on your Windows computer while signed in to your own Expo account. It starts the configured EAS internal APK build. The finished .apk is downloaded from the EAS build page after the remote build succeeds.

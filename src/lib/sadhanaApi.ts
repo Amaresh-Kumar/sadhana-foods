@@ -1,0 +1,300 @@
+import { DEFAULT_SETTINGS, INITIAL_MENU } from '../data/defaultSadhana.ts';
+import type {
+  AuthStatus,
+  AuthUser,
+  MenuItem,
+  Order,
+  OrderStatus,
+  OrderType,
+  SadhanaState,
+  StoreSettings,
+} from '../types/sadhana.ts';
+
+const LOCAL_STATE_KEY = 'sadhana_foods_public_menu_v4';
+const LEGACY_STATE_KEYS = [
+  'sadhana_foods_web_state_v1',
+  'sadhana_foods_web_state_v2',
+  'sadhana_foods_web_state_v3',
+];
+const LOCAL_CART_KEY = 'sadhana_foods_web_cart_v1';
+
+// Session Bearer token kept strictly in JS/React memory (never localStorage/sessionStorage)
+let memoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  memoryAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return memoryAuthToken;
+}
+
+function withAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  if (memoryAuthToken) {
+    return { ...extra, Authorization: `Bearer ${memoryAuthToken}` };
+  }
+  return extra;
+}
+
+export function loadCachedState(): SadhanaState {
+  try {
+    for (const key of LEGACY_STATE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+    const raw = window.localStorage.getItem(LOCAL_STATE_KEY);
+    if (!raw) {
+      return {
+        menu: INITIAL_MENU.map((m) => ({ ...m })),
+        orders: [],
+        settings: { ...DEFAULT_SETTINGS },
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<SadhanaState>;
+    return {
+      menuVersion: parsed.menuVersion,
+      menu: Array.isArray(parsed.menu) && parsed.menu.length > 0 ? parsed.menu : INITIAL_MENU,
+      orders: [],
+      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+    };
+  } catch {
+    return {
+      menu: INITIAL_MENU.map((m) => ({ ...m })),
+      orders: [],
+      settings: { ...DEFAULT_SETTINGS },
+    };
+  }
+}
+
+export function saveCachedState(state: SadhanaState): void {
+  try {
+    // Only cache non-sensitive public storefront menu & settings locally
+    const publicSnapshot: SadhanaState = {
+      menuVersion: state.menuVersion,
+      menu: state.menu,
+      orders: [],
+      settings: state.settings,
+    };
+    window.localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(publicSnapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadCachedCart(): Record<number, number> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_CART_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const clean: Record<number, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const id = Number(k);
+      if (Number.isInteger(id) && id > 0 && typeof v === 'number' && v > 0) {
+        clean[id] = Math.floor(v);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveCachedCart(cart: Record<number, number>): void {
+  try {
+    window.localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(cart));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function parseJson<T>(res: Response): Promise<T> {
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatus> {
+  const res = await fetch('/api/auth/status', {
+    headers: withAuthHeaders({ Accept: 'application/json' }),
+  });
+  return parseJson<AuthStatus>(res);
+}
+
+export async function registerCustomerAccount(payload: {
+  name: string;
+  phone: string;
+  email?: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/customer/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJson<AuthSessionResponse>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function loginCustomerAccount(payload: {
+  identifier: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/customer/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJson<AuthSessionResponse>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function setupAdminAccount(payload: {
+  email: string;
+  name?: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/admin/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJson<AuthSessionResponse>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function loginAdminAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJson<AuthSessionResponse>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function fetchServerState(): Promise<SadhanaState> {
+  const res = await fetch('/api/state', {
+    headers: withAuthHeaders({ Accept: 'application/json' }),
+  });
+  const state = await parseJson<SadhanaState>(res);
+  saveCachedState(state);
+  return state;
+}
+
+export interface PlaceOrderPayload {
+  customer: string;
+  phone: string;
+  orderType: OrderType;
+  notes?: string;
+  items: { menuItemId: number; qty: number }[];
+}
+
+export async function submitOrder(
+  payload: PlaceOrderPayload,
+): Promise<{ order: Order; state: SadhanaState }> {
+  const res = await fetch('/api/orders', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJson<{ order: Order; state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function patchOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+): Promise<{ order: Order; state: SadhanaState }> {
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ status }),
+  });
+  const data = await parseJson<{ order: Order; state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function deleteOrder(orderId: string): Promise<{ state: SadhanaState }> {
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+    method: 'DELETE',
+    headers: withAuthHeaders(),
+  });
+  const data = await parseJson<{ state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function createMenuDish(
+  dish: Omit<MenuItem, 'id'>,
+): Promise<{ item: MenuItem; state: SadhanaState }> {
+  const res = await fetch('/api/menu', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(dish),
+  });
+  const data = await parseJson<{ item: MenuItem; state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function updateMenuDish(
+  id: number,
+  patch: Partial<Omit<MenuItem, 'id'>>,
+): Promise<{ item: MenuItem; state: SadhanaState }> {
+  const res = await fetch(`/api/menu/${id}`, {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  const data = await parseJson<{ item: MenuItem; state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function deleteMenuDish(id: number): Promise<{ state: SadhanaState }> {
+  const res = await fetch(`/api/menu/${id}`, {
+    method: 'DELETE',
+    headers: withAuthHeaders(),
+  });
+  const data = await parseJson<{ state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function resetDefaultMenu(): Promise<{ state: SadhanaState }> {
+  const res = await fetch('/api/menu/reset', {
+    method: 'POST',
+    headers: withAuthHeaders(),
+  });
+  const data = await parseJson<{ state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function updateStoreSettings(
+  patch: Partial<StoreSettings>,
+): Promise<{ settings: StoreSettings; state: SadhanaState }> {
+  const res = await fetch('/api/settings', {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  const data = await parseJson<{ settings: StoreSettings; state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
