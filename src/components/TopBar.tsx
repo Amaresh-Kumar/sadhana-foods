@@ -73,6 +73,13 @@ export function TopBar({
           </button>
           <button
             type="button"
+            onClick={() => handleLink('storefront', 'reviews')}
+            className="py-1 whitespace-nowrap shrink-0 border-b border-transparent hover:text-ink hover:border-hairline-strong transition-colors"
+          >
+            Reviews
+          </button>
+          <button
+            type="button"
             onClick={() => handleLink('orders')}
             className={`py-1 whitespace-nowrap shrink-0 border-b transition-colors ${
               view === 'orders'
@@ -173,6 +180,13 @@ export function TopBar({
               }`}
             >
               Menu
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLink('storefront', 'reviews')}
+              className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-ink hover:bg-surface-muted transition-colors"
+            >
+              Reviews
             </button>
             <button
               type="button"

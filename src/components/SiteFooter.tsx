@@ -53,6 +53,13 @@ export function SiteFooter({ settings, onNavigate }: SiteFooterProps) {
             </button>
             <button
               type="button"
+              onClick={() => onNavigate('storefront', 'reviews')}
+              className="hover:text-crimson transition-colors whitespace-nowrap"
+            >
+              Reviews
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate('orders')}
               className="hover:text-crimson transition-colors whitespace-nowrap"
             >

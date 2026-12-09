@@ -8,14 +8,17 @@ import { DishDetailModal } from './components/DishDetailModal.tsx';
 import { MenuCatalogSection } from './components/MenuCatalogSection.tsx';
 import { OrdersView } from './components/OrdersView.tsx';
 import { OwnlyAndVisitSection } from './components/OwnlyAndVisitSection.tsx';
+import { ReviewsSection } from './components/ReviewsSection.tsx';
 import { SiteFooter } from './components/SiteFooter.tsx';
 import { StorefrontHero } from './components/StorefrontHero.tsx';
 import { TopBar } from './components/TopBar.tsx';
-import { formatINR } from './data/defaultSadhana.ts';
+import { INITIAL_REVIEWS, formatINR } from './data/defaultSadhana.ts';
 import {
+  type SubmitReviewPayload,
   createMenuDish,
   deleteMenuDish,
   deleteOrder,
+  deleteReview,
   fetchAuthStatus,
   fetchServerState,
   loadCachedCart,
@@ -26,6 +29,7 @@ import {
   saveCachedState,
   setAuthToken,
   submitOrder,
+  submitReview,
   updateMenuDish,
   updateStoreSettings,
 } from './lib/sadhanaApi.ts';
@@ -379,6 +383,30 @@ export default function App() {
     [showToast],
   );
 
+  const handleSubmitReview = useCallback(
+    async (payload: SubmitReviewPayload) => {
+      const res = await submitReview(payload);
+      setState(res.state);
+      showToast('Thank you — your review has been posted.');
+    },
+    [showToast],
+  );
+
+  const handleDeleteReview = useCallback(
+    async (reviewId: string) => {
+      try {
+        const res = await deleteReview(reviewId);
+        setState(res.state);
+        showToast('Review removed.');
+      } catch {
+        showToast('Could not remove review.');
+      }
+    },
+    [showToast],
+  );
+
+  const reviews = state.reviews ?? INITIAL_REVIEWS;
+
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
       <TopBar
@@ -411,6 +439,13 @@ export default function App() {
               onChangeQty={handleChangeQty}
               onSelectDish={(dish) => setSelectedDish(dish)}
             />
+            <ReviewsSection
+              reviews={reviews}
+              menu={state.menu}
+              authUser={authUser}
+              onSubmitReview={handleSubmitReview}
+              onSelectDish={(dish) => setSelectedDish(dish)}
+            />
             <OwnlyAndVisitSection settings={state.settings} />
           </>
         )}
@@ -435,6 +470,7 @@ export default function App() {
             <AdminDashboard
               menu={state.menu}
               orders={state.orders}
+              reviews={reviews}
               settings={state.settings}
               adminUser={authUser}
               cartCount={cartCount}
@@ -449,6 +485,7 @@ export default function App() {
               onUpdateDish={handleUpdateDish}
               onDeleteDish={handleDeleteDish}
               onResetMenu={handleResetMenu}
+              onDeleteReview={handleDeleteReview}
               onSaveSettings={handleSaveSettings}
             />
           ) : (

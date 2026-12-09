@@ -88,10 +88,25 @@ export interface StoreSettings {
   priceDisclaimer: string;
 }
 
+export interface Review {
+  id: string;
+  authorName: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  dishId?: number;
+  dishName?: string;
+  orderMode?: 'Dine-in' | 'Takeaway' | 'Delivery';
+  verifiedCustomer?: boolean;
+  customerId?: string;
+  comment: string;
+  createdAt: string;
+  dateLabel: string;
+}
+
 export interface SadhanaState {
   menuVersion?: number;
   menu: MenuItem[];
   orders: Order[];
+  reviews?: Review[];
   settings: StoreSettings;
 }
 

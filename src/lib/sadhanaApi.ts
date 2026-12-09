@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, INITIAL_MENU } from '../data/defaultSadhana.ts';
+import { DEFAULT_SETTINGS, INITIAL_MENU, INITIAL_REVIEWS } from '../data/defaultSadhana.ts';
 import type {
   AuthStatus,
   AuthUser,
@@ -6,6 +6,7 @@ import type {
   Order,
   OrderStatus,
   OrderType,
+  Review,
   SadhanaState,
   StoreSettings,
 } from '../types/sadhana.ts';
@@ -46,6 +47,7 @@ export function loadCachedState(): SadhanaState {
       return {
         menu: INITIAL_MENU.map((m) => ({ ...m })),
         orders: [],
+        reviews: INITIAL_REVIEWS.map((r) => ({ ...r })),
         settings: { ...DEFAULT_SETTINGS },
       };
     }
@@ -54,12 +56,17 @@ export function loadCachedState(): SadhanaState {
       menuVersion: parsed.menuVersion,
       menu: Array.isArray(parsed.menu) && parsed.menu.length > 0 ? parsed.menu : INITIAL_MENU,
       orders: [],
+      reviews:
+        Array.isArray(parsed.reviews) && parsed.reviews.length > 0
+          ? parsed.reviews
+          : INITIAL_REVIEWS.map((r) => ({ ...r })),
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
     };
   } catch {
     return {
       menu: INITIAL_MENU.map((m) => ({ ...m })),
       orders: [],
+      reviews: INITIAL_REVIEWS.map((r) => ({ ...r })),
       settings: { ...DEFAULT_SETTINGS },
     };
   }
@@ -67,11 +74,12 @@ export function loadCachedState(): SadhanaState {
 
 export function saveCachedState(state: SadhanaState): void {
   try {
-    // Only cache non-sensitive public storefront menu & settings locally
+    // Only cache non-sensitive public storefront menu, reviews & settings locally
     const publicSnapshot: SadhanaState = {
       menuVersion: state.menuVersion,
       menu: state.menu,
       orders: [],
+      reviews: state.reviews,
       settings: state.settings,
     };
     window.localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(publicSnapshot));
@@ -279,6 +287,37 @@ export async function deleteMenuDish(id: number): Promise<{ state: SadhanaState 
 export async function resetDefaultMenu(): Promise<{ state: SadhanaState }> {
   const res = await fetch('/api/menu/reset', {
     method: 'POST',
+    headers: withAuthHeaders(),
+  });
+  const data = await parseJson<{ state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export interface SubmitReviewPayload {
+  authorName: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  dishId?: number;
+  orderMode?: 'Dine-in' | 'Takeaway' | 'Delivery';
+  comment: string;
+}
+
+export async function submitReview(
+  payload: SubmitReviewPayload,
+): Promise<{ review: Review; state: SadhanaState }> {
+  const res = await fetch('/api/reviews', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJson<{ review: Review; state: SadhanaState }>(res);
+  saveCachedState(data.state);
+  return data;
+}
+
+export async function deleteReview(reviewId: string): Promise<{ state: SadhanaState }> {
+  const res = await fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+    method: 'DELETE',
     headers: withAuthHeaders(),
   });
   const data = await parseJson<{ state: SadhanaState }>(res);

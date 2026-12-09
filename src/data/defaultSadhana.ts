@@ -1,4 +1,4 @@
-import type { DishCategory, MenuItem, OrderStatus, StoreSettings } from '../types/sadhana.ts';
+import type { DishCategory, MenuItem, OrderStatus, Review, StoreSettings } from '../types/sadhana.ts';
 
 export const MENU_VERSION = 3;
 
@@ -278,6 +278,84 @@ export const INITIAL_MENU: MenuItem[] = [
     spiceLevel: 'Mild',
     prepMinutes: 12,
     imageKey: 'egg_noodles',
+  },
+];
+
+export const INITIAL_REVIEWS: Review[] = [
+  {
+    id: 'rev-1',
+    authorName: 'Karthik Rao',
+    rating: 5,
+    dishId: 1,
+    dishName: 'Hyderabad Dum Biryani',
+    orderMode: 'Takeaway',
+    verifiedCustomer: true,
+    comment:
+      'Fragrant basmati grains, tender masala chicken, and proper salan & raita packed hot. Easily our go-to biryani spot near Doddathoguru at ₹149.',
+    createdAt: '2026-12-05T14:20:00.000Z',
+    dateLabel: '5 Dec',
+  },
+  {
+    id: 'rev-2',
+    authorName: 'Sneha Nair',
+    rating: 5,
+    dishId: 13,
+    dishName: 'Tandoori Chicken Half',
+    orderMode: 'Dine-in',
+    verifiedCustomer: true,
+    comment:
+      'Smoky straight from the clay tandoor with crisp charred edges and fresh mint chutney. Zero extra bloat—honest taste and super quick counter pickup.',
+    createdAt: '2026-12-04T19:45:00.000Z',
+    dateLabel: '4 Dec',
+  },
+  {
+    id: 'rev-3',
+    authorName: 'Arjun Menon',
+    rating: 5,
+    dishId: 9,
+    dishName: 'Chilli Gobi',
+    orderMode: 'Delivery',
+    comment:
+      'Ordered Chilli Gobi and Butter Naan via Ownly—still crispy when it reached Electronic City Phase 1, and zero platform fees made it even better.',
+    createdAt: '2026-12-03T13:10:00.000Z',
+    dateLabel: '3 Dec',
+  },
+  {
+    id: 'rev-4',
+    authorName: 'Divya Krishnan',
+    rating: 4,
+    dishId: 3,
+    dishName: 'Chicken Curry',
+    orderMode: 'Takeaway',
+    verifiedCustomer: true,
+    comment:
+      'Homestyle gravy that actually tastes freshly ground rather than overly oily. Paired with two hot Tandoori Rotis makes a comforting weeknight dinner.',
+    createdAt: '2026-12-02T20:15:00.000Z',
+    dateLabel: '2 Dec',
+  },
+  {
+    id: 'rev-5',
+    authorName: 'Mohammed Faizal',
+    rating: 5,
+    dishId: 12,
+    dishName: 'Ambur Chicken Biryani',
+    orderMode: 'Dine-in',
+    comment:
+      'Seeraga samba Ambur biryani has the right balance of red chilli warmth and fresh mint. Friendly kitchen team and freshly cooked every time.',
+    createdAt: '2026-12-01T12:50:00.000Z',
+    dateLabel: '1 Dec',
+  },
+  {
+    id: 'rev-6',
+    authorName: 'Pooja Deshmukh',
+    rating: 5,
+    dishId: 7,
+    dishName: 'Chicken Fried Rice',
+    orderMode: 'Takeaway',
+    comment:
+      'Great wok-hei aroma, generous chicken pieces, and generous portion for ₹119. Ready right on time in 15 minutes for pickup.',
+    createdAt: '2026-11-29T18:30:00.000Z',
+    dateLabel: '29 Nov',
   },
 ];
 

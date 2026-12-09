@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,17 +28,19 @@ import type {
   MenuItem,
   Order,
   OrderStatus,
+  Review,
   SpiceLevel,
   StoreSettings,
 } from '../types/sadhana.ts';
 import { DietaryMark } from './DietaryMark.tsx';
 import { DishImage } from './DishImage.tsx';
 
-type AdminTab = 'orders' | 'menu' | 'settings';
+type AdminTab = 'orders' | 'menu' | 'reviews' | 'settings';
 
 interface AdminDashboardProps {
   menu: MenuItem[];
   orders: Order[];
+  reviews: Review[];
   settings: StoreSettings;
   adminUser: AuthUser;
   cartCount: number;
@@ -52,6 +55,7 @@ interface AdminDashboardProps {
   onUpdateDish: (id: number, patch: Partial<Omit<MenuItem, 'id'>>) => Promise<void>;
   onDeleteDish: (id: number) => Promise<void>;
   onResetMenu: () => Promise<void>;
+  onDeleteReview: (reviewId: string) => Promise<void>;
   onSaveSettings: (patch: Partial<StoreSettings>) => Promise<void>;
 }
 
@@ -84,6 +88,7 @@ const EMPTY_DISH_FORM: DishFormState = {
 export function AdminDashboard({
   menu,
   orders,
+  reviews,
   settings,
   adminUser,
   cartCount,
@@ -98,11 +103,13 @@ export function AdminDashboard({
   onUpdateDish,
   onDeleteDish,
   onResetMenu,
+  onDeleteReview,
   onSaveSettings,
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('orders');
   const [orderFilter, setOrderFilter] = useState<'All' | 'Active' | OrderStatus>('All');
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<string | null>(null);
 
   // Menu state
   const [editingPriceId, setEditingPriceId] = useState<number | null>(null);
@@ -414,6 +421,19 @@ export function AdminDashboard({
               }`}
             >
               Menu control ({menu.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'reviews'}
+              onClick={() => setTab('reviews')}
+              className={`px-4 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap transition-colors tabular-nums ${
+                tab === 'reviews'
+                  ? 'bg-crimson text-white shadow-xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              Reviews ({reviews.length})
             </button>
             <button
               type="button"
@@ -791,7 +811,131 @@ export function AdminDashboard({
           </div>
         )}
 
-        {/* TAB 3: STORE INFO & SETTINGS */}
+        {/* TAB 3: DINER REVIEWS MODERATION */}
+        {tab === 'reviews' && (
+          <div className="mt-6">
+            {reviews.length === 0 ? (
+              <div className="py-16 px-6 rounded-xl bg-surface border border-hairline text-center">
+                <p className="font-display text-xl font-semibold text-ink">
+                  No customer reviews yet
+                </p>
+                <p className="mt-2 text-sm text-ink-muted">
+                  Testimonials submitted from the storefront guestbook will appear here
+                  for review.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {reviews.map((review) => (
+                  <article
+                    key={review.id}
+                    className="rounded-xl bg-surface border border-hairline p-5 sm:p-6"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <span
+                            className="inline-flex items-center gap-0.5"
+                            aria-label={`${review.rating} out of 5 stars`}
+                          >
+                            {([1, 2, 3, 4, 5] as const).map((star) => (
+                              <Star
+                                key={star}
+                                className={`w-4 h-4 ${
+                                  star <= review.rating
+                                    ? 'text-gold-deep fill-gold'
+                                    : 'text-hairline-strong fill-transparent'
+                                }`}
+                                strokeWidth={1.75}
+                              />
+                            ))}
+                          </span>
+                          <span aria-hidden="true" className="text-hairline-strong">
+                            ·
+                          </span>
+                          <span className="text-sm font-semibold text-ink">
+                            {review.authorName}
+                          </span>
+                          {review.verifiedCustomer && (
+                            <>
+                              <span aria-hidden="true" className="text-hairline-strong">
+                                ·
+                              </span>
+                              <span className="text-xs font-medium text-forest">
+                                Verified diner
+                              </span>
+                            </>
+                          )}
+                          <span aria-hidden="true" className="text-hairline-strong">
+                            ·
+                          </span>
+                          <span className="text-xs text-ink-muted tabular-nums">
+                            {review.dateLabel}
+                          </span>
+                        </div>
+                        {(review.dishName || review.orderMode) && (
+                          <p className="mt-1.5 text-xs text-ink-secondary">
+                            {review.dishName && (
+                              <span className="font-medium text-ink">
+                                {review.dishName}
+                              </span>
+                            )}
+                            {review.dishName && review.orderMode && (
+                              <span aria-hidden="true" className="mx-1.5">
+                                ·
+                              </span>
+                            )}
+                            {review.orderMode && <span>{review.orderMode}</span>}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="shrink-0">
+                        {confirmDeleteReviewId === review.id ? (
+                          <div className="inline-flex items-center gap-1.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onDeleteReview(review.id);
+                                setConfirmDeleteReviewId(null);
+                              }}
+                              className="px-2.5 py-1.5 rounded bg-crimson text-white font-semibold"
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteReviewId(null)}
+                              className="px-2 py-1.5 rounded border border-hairline-strong text-ink"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteReviewId(review.id)}
+                            aria-label={`Remove review by ${review.authorName}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-ink-muted hover:text-crimson hover:bg-crimson-soft transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="mt-3 text-sm text-ink leading-relaxed">
+                      “{review.comment}”
+                    </p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: STORE INFO & SETTINGS */}
         {tab === 'settings' && (
           <form
             onSubmit={handleSettingsSubmit}

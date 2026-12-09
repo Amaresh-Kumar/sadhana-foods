@@ -8,10 +8,18 @@ import {
   DEFAULT_SETTINGS,
   DISH_CATEGORIES,
   INITIAL_MENU,
+  INITIAL_REVIEWS,
   MENU_VERSION,
   ORDER_STATUSES,
 } from './src/data/defaultSadhana.ts';
-import type { AuthUser, MenuItem, Order, SadhanaState, UserRole } from './src/types/sadhana.ts';
+import type {
+  AuthUser,
+  MenuItem,
+  Order,
+  Review,
+  SadhanaState,
+  UserRole,
+} from './src/types/sadhana.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STATE_FILE = path.join(DATA_DIR, 'sadhana-foods-state.json');
@@ -252,16 +260,22 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
   next();
 }
 
+function sanitizePublicReviews(reviews: Review[] | undefined): Review[] {
+  return (reviews ?? INITIAL_REVIEWS).map(({ customerId: _cid, ...publicFields }) => publicFields);
+}
+
 function scopeStateForUser(state: SadhanaState, user: AuthUser | null | undefined): SadhanaState {
+  const publicReviews = sanitizePublicReviews(state.reviews);
   if (!user) {
-    return { ...state, orders: [] };
+    return { ...state, orders: [], reviews: publicReviews };
   }
   if (user.role === 'admin') {
-    return state;
+    return { ...state, reviews: publicReviews };
   }
   return {
     ...state,
     orders: state.orders.filter((order) => order.customerId === user.id),
+    reviews: publicReviews,
   };
 }
 
@@ -331,6 +345,18 @@ const updateOrderStatusSchema = z.object({
   status: z.enum(ORDER_STATUSES as [string, ...string[]]),
 });
 
+const createReviewSchema = z.object({
+  authorName: z.string().trim().min(2, 'Enter your name (at least 2 characters).').max(60),
+  rating: z.number().int().min(1).max(5),
+  dishId: z.number().int().positive().optional(),
+  orderMode: z.enum(['Dine-in', 'Takeaway', 'Delivery']).optional(),
+  comment: z
+    .string()
+    .trim()
+    .min(8, 'Please share a short review (at least 8 characters).')
+    .max(420, 'Review cannot exceed 420 characters.'),
+});
+
 const createMenuItemSchema = z.object({
   name: z.string().trim().min(2).max(80),
   category: z.enum(DISH_CATEGORIES as [string, ...string[]]),
@@ -381,6 +407,7 @@ function defaultState(): SadhanaState {
     menuVersion: MENU_VERSION,
     menu: INITIAL_MENU.map((item) => ({ ...item })),
     orders: [],
+    reviews: INITIAL_REVIEWS.map((r) => ({ ...r })),
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -395,6 +422,9 @@ function readState(): SadhanaState {
     const raw = fs.readFileSync(STATE_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<SadhanaState>;
     const existingOrders = Array.isArray(parsed.orders) ? parsed.orders : [];
+    const existingReviews = Array.isArray(parsed.reviews)
+      ? parsed.reviews
+      : INITIAL_REVIEWS.map((r) => ({ ...r }));
 
     // Automatically upgrade starter menu versions while preserving orders and v2 edits
     const currentVersion = parsed.menuVersion ?? 1;
@@ -412,6 +442,7 @@ function readState(): SadhanaState {
         menuVersion: MENU_VERSION,
         menu: migratedMenu,
         orders: existingOrders,
+        reviews: existingReviews,
         settings: {
           ...DEFAULT_SETTINGS,
           ...(parsed.settings ?? {}),
@@ -427,6 +458,7 @@ function readState(): SadhanaState {
       menuVersion: parsed.menuVersion ?? MENU_VERSION,
       menu: Array.isArray(parsed.menu) && parsed.menu.length > 0 ? parsed.menu : INITIAL_MENU,
       orders: existingOrders,
+      reviews: existingReviews,
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
     };
   } catch {
@@ -847,6 +879,71 @@ async function startServer() {
     const state = readState();
     state.menuVersion = MENU_VERSION;
     state.menu = INITIAL_MENU.map((item) => ({ ...item }));
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  // Public diner feedback submission (verifiedCustomer set when signed in as customer)
+  app.post('/api/reviews', checkAuthRateLimit, resolveOptionalAuth, (req: AuthedRequest, res) => {
+    const parsed = createReviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid review details.',
+      });
+      return;
+    }
+
+    const state = readState();
+    let dishName: string | undefined;
+    if (parsed.data.dishId !== undefined) {
+      const dish = state.menu.find((m) => m.id === parsed.data.dishId);
+      if (!dish) {
+        res.status(400).json({ error: 'Selected dish could not be found.' });
+        return;
+      }
+      dishName = dish.name;
+    }
+
+    const now = new Date();
+    const authUser = req.authUser;
+    const isCustomer = authUser?.role === 'customer';
+    const newReview: Review = {
+      id: `rev-${crypto.randomUUID().slice(0, 8)}`,
+      authorName: parsed.data.authorName,
+      rating: parsed.data.rating as Review['rating'],
+      dishId: parsed.data.dishId,
+      dishName,
+      orderMode: parsed.data.orderMode,
+      verifiedCustomer: isCustomer || undefined,
+      customerId: isCustomer ? authUser.id : undefined,
+      comment: parsed.data.comment,
+      createdAt: now.toISOString(),
+      dateLabel: now.toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+      }),
+    };
+
+    const existing = Array.isArray(state.reviews) ? state.reviews : INITIAL_REVIEWS;
+    state.reviews = [newReview, ...existing].slice(0, 100);
+    writeState(state);
+
+    const { customerId: _cid, ...publicReview } = newReview;
+    res.status(201).json({
+      review: publicReview,
+      state: scopeStateForUser(state, authUser),
+    });
+  });
+
+  app.delete('/api/reviews/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    const existing = Array.isArray(state.reviews) ? state.reviews : INITIAL_REVIEWS;
+    const nextReviews = existing.filter((r) => r.id !== req.params.id);
+    if (nextReviews.length === existing.length) {
+      res.status(404).json({ error: 'Review not found.' });
+      return;
+    }
+    state.reviews = nextReviews;
     writeState(state);
     res.json({ state: scopeStateForUser(state, req.authUser) });
   });
