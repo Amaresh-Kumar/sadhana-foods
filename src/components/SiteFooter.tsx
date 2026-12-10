@@ -101,16 +101,6 @@ export function SiteFooter({ settings, onNavigate }: SiteFooterProps) {
         <div className="mt-8 pt-6 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-ink-muted">
           <p>
             © {new Date().getFullYear()} {settings.name}. All rights reserved.
-            <span aria-hidden="true" className="mx-2 text-hairline-strong">
-              ·
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavigate('admin')}
-              className="text-ink-muted/75 hover:text-ink transition-colors"
-            >
-              Staff
-            </button>
           </p>
           <p>{settings.tagline}</p>
         </div>

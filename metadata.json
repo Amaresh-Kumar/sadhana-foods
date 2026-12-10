@@ -2,5 +2,5 @@
   "name": "Sadhana Foods",
   "description": "Authentic South & North Indian kitchen in Electronic City Phase 1, Bengaluru — Hyderabadi Dum Biryani, tandoori starters, online food ordering, real-time tracking, and restaurant operations.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

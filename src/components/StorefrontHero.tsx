@@ -107,7 +107,7 @@ export function StorefrontHero({
 
             {!settings.businessOpen && (
               <p className="mt-5 text-sm text-crimson font-medium">
-                Online takeaway & dine-in requests are paused right now. You can still browse
+                Online delivery &amp; dine-in requests are paused right now. You can still browse
                 the full menu below.
               </p>
             )}
@@ -132,9 +132,9 @@ export function StorefrontHero({
             </p>
           </div>
           <div>
-            <p className="text-sm font-semibold text-ink">Takeaway & dine-in</p>
+            <p className="text-sm font-semibold text-ink">Delivery &amp; dine-in</p>
             <p className="mt-1 text-xs sm:text-sm text-ink-muted leading-relaxed">
-              Order ahead for quick pickup or fresh table service
+              Order ahead for doorstep delivery or fresh table service
             </p>
           </div>
           <div>

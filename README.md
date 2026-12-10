@@ -110,6 +110,14 @@ npm run build
 npm start
 ```
 
+### 5. Deploy on Render
+This repository includes a `render.yaml` Blueprint ready for Render:
+1. Push your repository to GitHub (`https://github.com/Amaresh-Kumar`).
+2. Open [Render Dashboard](https://dashboard.render.com) → **New +** → **Blueprint** (or **Web Service**).
+3. Connect the GitHub repository (`buildCommand`: `npm install && npm run build`, `startCommand`: `npm start`, `healthCheckPath`: `/api/health`).
+4. Set `ADMIN_EMAIL` and `ADMIN_PASSCODE` in Render Environment Variables (or leave them unset to configure the admin account on first visit to `/admin`).
+5. Click **Deploy** — Render automatically provisions `PORT` and `SESSION_SECRET`. *(Note: On Render's free tier, local `.data/` JSON state resets on service restarts; attach a Render Persistent Disk mounted at `/opt/render/project/src/.data` if you want persistent disk storage across deploys.)*
+
 ---
 
 ## API Overview

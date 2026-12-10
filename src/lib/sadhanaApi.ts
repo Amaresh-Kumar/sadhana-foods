@@ -2,10 +2,19 @@ import { DEFAULT_SETTINGS, INITIAL_MENU, INITIAL_REVIEWS } from '../data/default
 import type {
   AuthStatus,
   AuthUser,
+  CulinaryPrepStatus,
+  CulinaryPrepTask,
+  CulinaryShift,
+  CulinaryStation,
+  InventoryCategory,
+  InventoryItem,
   MenuItem,
   Order,
   OrderStatus,
   OrderType,
+  Recipe,
+  RecipeCategory,
+  RecipeIngredient,
   Review,
   SadhanaState,
   StoreSettings,
@@ -80,6 +89,9 @@ export function saveCachedState(state: SadhanaState): void {
       menu: state.menu,
       orders: [],
       reviews: state.reviews,
+      recipes: [],
+      inventory: [],
+      culinaryPrep: [],
       settings: state.settings,
     };
     window.localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(publicSnapshot));
@@ -206,6 +218,7 @@ export interface PlaceOrderPayload {
   customer: string;
   phone: string;
   orderType: OrderType;
+  deliveryAddress?: string;
   notes?: string;
   items: { menuItemId: number; qty: number }[];
 }
@@ -336,4 +349,203 @@ export async function updateStoreSettings(
   const data = await parseJson<{ settings: StoreSettings; state: SadhanaState }>(res);
   saveCachedState(data.state);
   return data;
+}
+
+export interface RecipePayload {
+  menuItemId?: number;
+  name: string;
+  category: RecipeCategory;
+  yieldQty: number;
+  yieldUnit: string;
+  prepMinutes: number;
+  cookMinutes: number;
+  ingredients: RecipeIngredient[];
+  steps: string[];
+  chefNotes?: string;
+}
+
+export async function createRecipe(
+  payload: RecipePayload,
+): Promise<{ recipe: Recipe; state: SadhanaState }> {
+  const res = await fetch('/api/recipes', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ recipe: Recipe; state: SadhanaState }>(res);
+}
+
+export async function updateRecipe(
+  id: string,
+  patch: Partial<RecipePayload>,
+): Promise<{ recipe: Recipe; state: SadhanaState }> {
+  const res = await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  return parseJson<{ recipe: Recipe; state: SadhanaState }>(res);
+}
+
+export async function deleteRecipe(id: string): Promise<{ state: SadhanaState }> {
+  const res = await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ state: SadhanaState }>(res);
+}
+
+export async function resetDefaultRecipes(): Promise<{ state: SadhanaState }> {
+  const res = await fetch('/api/recipes/reset', {
+    method: 'POST',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ state: SadhanaState }>(res);
+}
+
+export interface InventoryItemPayload {
+  name: string;
+  category: InventoryCategory;
+  currentStock: number;
+  unit: string;
+  reorderLevel: number;
+  unitCostInr: number;
+  supplier?: string;
+}
+
+export async function createInventoryItem(
+  payload: InventoryItemPayload,
+): Promise<{ item: InventoryItem; state: SadhanaState }> {
+  const res = await fetch('/api/inventory', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ item: InventoryItem; state: SadhanaState }>(res);
+}
+
+export async function updateInventoryItem(
+  id: string,
+  patch: Partial<InventoryItemPayload>,
+): Promise<{ item: InventoryItem; state: SadhanaState }> {
+  const res = await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  return parseJson<{ item: InventoryItem; state: SadhanaState }>(res);
+}
+
+export async function adjustInventoryStock(
+  id: string,
+  delta: number,
+): Promise<{ item: InventoryItem; state: SadhanaState }> {
+  const res = await fetch(`/api/inventory/${encodeURIComponent(id)}/adjust`, {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ delta }),
+  });
+  return parseJson<{ item: InventoryItem; state: SadhanaState }>(res);
+}
+
+export async function deleteInventoryItem(id: string): Promise<{ state: SadhanaState }> {
+  const res = await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ state: SadhanaState }>(res);
+}
+
+export async function resetDefaultInventory(): Promise<{ state: SadhanaState }> {
+  const res = await fetch('/api/inventory/reset', {
+    method: 'POST',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ state: SadhanaState }>(res);
+}
+
+export interface CulinaryPrepPayload {
+  recipeId?: string;
+  title: string;
+  station: CulinaryStation;
+  shift: CulinaryShift;
+  batchQty: number;
+  batchUnit: string;
+  assignedChef?: string;
+  status: CulinaryPrepStatus;
+  notes?: string;
+}
+
+export async function createCulinaryTask(
+  payload: CulinaryPrepPayload,
+): Promise<{ task: CulinaryPrepTask; state: SadhanaState }> {
+  const res = await fetch('/api/culinary', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ task: CulinaryPrepTask; state: SadhanaState }>(res);
+}
+
+export async function updateCulinaryTask(
+  id: string,
+  patch: Partial<CulinaryPrepPayload>,
+): Promise<{ task: CulinaryPrepTask; state: SadhanaState }> {
+  const res = await fetch(`/api/culinary/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(patch),
+  });
+  return parseJson<{ task: CulinaryPrepTask; state: SadhanaState }>(res);
+}
+
+export async function deleteCulinaryTask(id: string): Promise<{ state: SadhanaState }> {
+  const res = await fetch(`/api/culinary/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ state: SadhanaState }>(res);
+}
+
+export async function resetDefaultCulinary(): Promise<{ state: SadhanaState }> {
+  const res = await fetch('/api/culinary/reset', {
+    method: 'POST',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ state: SadhanaState }>(res);
+}
+
+export interface ScanMenuResponse {
+  mode: 'menu';
+  summary?: string;
+  items: Array<Omit<MenuItem, 'id'>>;
+}
+
+export interface ScanInventoryResponse {
+  mode: 'inventory';
+  summary?: string;
+  items: InventoryItemPayload[];
+}
+
+export async function scanItemsFromImage(payload: {
+  mode: 'menu';
+  mimeType: string;
+  imageBase64: string;
+}): Promise<ScanMenuResponse>;
+export async function scanItemsFromImage(payload: {
+  mode: 'inventory';
+  mimeType: string;
+  imageBase64: string;
+}): Promise<ScanInventoryResponse>;
+export async function scanItemsFromImage(payload: {
+  mode: 'menu' | 'inventory';
+  mimeType: string;
+  imageBase64: string;
+}): Promise<ScanMenuResponse | ScanInventoryResponse> {
+  const res = await fetch('/api/admin/scan-items', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return parseJson<ScanMenuResponse | ScanInventoryResponse>(res);
 }

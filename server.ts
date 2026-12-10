@@ -1,21 +1,32 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import {
+  CULINARY_SHIFTS,
+  CULINARY_STATIONS,
   DEFAULT_SETTINGS,
   DISH_CATEGORIES,
+  INITIAL_CULINARY_PREP,
+  INITIAL_INVENTORY,
   INITIAL_MENU,
+  INITIAL_RECIPES,
   INITIAL_REVIEWS,
+  INVENTORY_CATEGORIES,
   MENU_VERSION,
   ORDER_STATUSES,
+  RECIPE_CATEGORIES,
 } from './src/data/defaultSadhana.ts';
 import type {
   AuthUser,
+  CulinaryPrepTask,
+  InventoryItem,
   MenuItem,
   Order,
+  Recipe,
   Review,
   SadhanaState,
   UserRole,
@@ -266,16 +277,37 @@ function sanitizePublicReviews(reviews: Review[] | undefined): Review[] {
 
 function scopeStateForUser(state: SadhanaState, user: AuthUser | null | undefined): SadhanaState {
   const publicReviews = sanitizePublicReviews(state.reviews);
+  const adminRecipes = Array.isArray(state.recipes) ? state.recipes : INITIAL_RECIPES;
+  const adminInventory = Array.isArray(state.inventory) ? state.inventory : INITIAL_INVENTORY;
+  const adminCulinary = Array.isArray(state.culinaryPrep)
+    ? state.culinaryPrep
+    : INITIAL_CULINARY_PREP;
   if (!user) {
-    return { ...state, orders: [], reviews: publicReviews };
+    return {
+      ...state,
+      orders: [],
+      reviews: publicReviews,
+      recipes: [],
+      inventory: [],
+      culinaryPrep: [],
+    };
   }
   if (user.role === 'admin') {
-    return { ...state, reviews: publicReviews };
+    return {
+      ...state,
+      reviews: publicReviews,
+      recipes: adminRecipes,
+      inventory: adminInventory,
+      culinaryPrep: adminCulinary,
+    };
   }
   return {
     ...state,
     orders: state.orders.filter((order) => order.customerId === user.id),
     reviews: publicReviews,
+    recipes: [],
+    inventory: [],
+    culinaryPrep: [],
   };
 }
 
@@ -329,7 +361,8 @@ const createOrderSchema = z.object({
       message: 'Please enter a valid 10-digit mobile number.',
     })
     .optional(),
-  orderType: z.enum(['Takeaway', 'Dine-in']).default('Takeaway'),
+  orderType: z.enum(['Dine-in', 'Delivery']).default('Delivery'),
+  deliveryAddress: z.string().trim().max(240).optional(),
   notes: z.string().trim().max(240).optional(),
   items: z
     .array(
@@ -372,6 +405,91 @@ const createMenuItemSchema = z.object({
 
 const updateMenuItemSchema = createMenuItemSchema.partial();
 
+const recipeIngredientSchema = z.object({
+  name: z.string().trim().min(1, 'Ingredient name is required.').max(80),
+  qty: z.number().positive('Quantity must be greater than 0.').max(50000),
+  unit: z.string().trim().min(1, 'Unit is required.').max(24),
+  costInr: z.number().min(0).max(50000).default(0),
+});
+
+const createRecipeSchema = z.object({
+  menuItemId: z.number().int().positive().optional(),
+  name: z.string().trim().min(2, 'Recipe name must be at least 2 characters.').max(80),
+  category: z.enum(RECIPE_CATEGORIES as [string, ...string[]]),
+  yieldQty: z.number().positive('Yield quantity must be positive.').max(500).default(1),
+  yieldUnit: z.string().trim().min(1).max(32).default('portion'),
+  prepMinutes: z.number().int().min(0).max(480).default(15),
+  cookMinutes: z.number().int().min(0).max(480).default(15),
+  ingredients: z
+    .array(recipeIngredientSchema)
+    .min(1, 'Add at least one ingredient.')
+    .max(40),
+  steps: z
+    .array(z.string().trim().min(2, 'Each step must have instructions.').max(400))
+    .min(1, 'Add at least one preparation step.')
+    .max(30),
+  chefNotes: z.string().trim().max(320).optional(),
+});
+
+const updateRecipeSchema = createRecipeSchema.partial();
+
+const createInventorySchema = z.object({
+  name: z.string().trim().min(2, 'Item name must be at least 2 characters.').max(80),
+  category: z.enum(INVENTORY_CATEGORIES as [string, ...string[]]),
+  currentStock: z.number().min(0, 'Stock cannot be negative.').max(100000),
+  unit: z.string().trim().min(1, 'Unit is required.').max(24),
+  reorderLevel: z.number().min(0, 'Reorder level cannot be negative.').max(100000),
+  unitCostInr: z.number().min(0, 'Unit cost cannot be negative.').max(100000),
+  supplier: z.string().trim().max(80).optional(),
+});
+
+const updateInventorySchema = createInventorySchema.partial();
+
+const adjustInventorySchema = z.object({
+  delta: z.number().min(-10000).max(10000),
+});
+
+const createCulinaryPrepSchema = z.object({
+  recipeId: z.string().trim().min(1).max(40).optional(),
+  title: z.string().trim().min(2, 'Prep title must be at least 2 characters.').max(100),
+  station: z.enum(CULINARY_STATIONS as [string, ...string[]]),
+  shift: z.enum(CULINARY_SHIFTS as [string, ...string[]]),
+  batchQty: z.number().positive('Batch quantity must be positive.').max(10000),
+  batchUnit: z.string().trim().min(1, 'Batch unit is required.').max(24),
+  assignedChef: z.string().trim().max(60).optional(),
+  status: z.enum(['Pending', 'In Progress', 'Ready']).default('Pending'),
+  notes: z.string().trim().max(240).optional(),
+});
+
+const updateCulinaryPrepSchema = createCulinaryPrepSchema.partial();
+
+const ALLOWED_SCAN_MIMES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+] as const;
+
+const scanItemsRequestSchema = z.object({
+  mode: z.enum(['menu', 'inventory']),
+  mimeType: z.enum(ALLOWED_SCAN_MIMES),
+  imageBase64: z.string().min(32, 'Please upload a valid image.').max(12_000_000),
+});
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 const optionalHttpUrlSchema = z
   .string()
   .trim()
@@ -400,6 +518,7 @@ const updateSettingsSchema = z.object({
   ownlyUrl: optionalHttpUrlSchema,
   swiggyUrl: optionalHttpUrlSchema,
   zomatoUrl: optionalHttpUrlSchema,
+  deliveryCharge: z.number().min(0, 'Delivery charge cannot be negative.').max(1000).optional(),
 });
 
 function defaultState(): SadhanaState {
@@ -408,6 +527,13 @@ function defaultState(): SadhanaState {
     menu: INITIAL_MENU.map((item) => ({ ...item })),
     orders: [],
     reviews: INITIAL_REVIEWS.map((r) => ({ ...r })),
+    recipes: INITIAL_RECIPES.map((rec) => ({
+      ...rec,
+      ingredients: rec.ingredients.map((i) => ({ ...i })),
+      steps: [...rec.steps],
+    })),
+    inventory: INITIAL_INVENTORY.map((item) => ({ ...item })),
+    culinaryPrep: INITIAL_CULINARY_PREP.map((task) => ({ ...task })),
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -425,6 +551,19 @@ function readState(): SadhanaState {
     const existingReviews = Array.isArray(parsed.reviews)
       ? parsed.reviews
       : INITIAL_REVIEWS.map((r) => ({ ...r }));
+    const existingRecipes = Array.isArray(parsed.recipes)
+      ? parsed.recipes
+      : INITIAL_RECIPES.map((rec) => ({
+          ...rec,
+          ingredients: rec.ingredients.map((i) => ({ ...i })),
+          steps: [...rec.steps],
+        }));
+    const existingInventory = Array.isArray(parsed.inventory)
+      ? parsed.inventory
+      : INITIAL_INVENTORY.map((item) => ({ ...item }));
+    const existingCulinary = Array.isArray(parsed.culinaryPrep)
+      ? parsed.culinaryPrep
+      : INITIAL_CULINARY_PREP.map((task) => ({ ...task }));
 
     // Automatically upgrade starter menu versions while preserving orders and v2 edits
     const currentVersion = parsed.menuVersion ?? 1;
@@ -443,6 +582,9 @@ function readState(): SadhanaState {
         menu: migratedMenu,
         orders: existingOrders,
         reviews: existingReviews,
+        recipes: existingRecipes,
+        inventory: existingInventory,
+        culinaryPrep: existingCulinary,
         settings: {
           ...DEFAULT_SETTINGS,
           ...(parsed.settings ?? {}),
@@ -459,6 +601,9 @@ function readState(): SadhanaState {
       menu: Array.isArray(parsed.menu) && parsed.menu.length > 0 ? parsed.menu : INITIAL_MENU,
       orders: existingOrders,
       reviews: existingReviews,
+      recipes: existingRecipes,
+      inventory: existingInventory,
+      culinaryPrep: existingCulinary,
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
     };
   } catch {
@@ -488,6 +633,320 @@ function resolvePort(): number {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+
+  // Image scanning route accepts larger base64 image payloads before general 1MB JSON parser
+  app.post(
+    '/api/admin/scan-items',
+    express.json({ limit: '10mb' }),
+    requireAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const parsed = scanItemsRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message ?? 'Invalid image scan request.',
+        });
+        return;
+      }
+
+      const cleanBase64 = parsed.data.imageBase64
+        .replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '')
+        .replace(/\s+/g, '');
+
+      const decodedBytes = Buffer.from(cleanBase64, 'base64');
+      if (decodedBytes.length < 32 || decodedBytes.length > 8 * 1024 * 1024) {
+        res.status(400).json({
+          error: 'Image size must be under 8 MB.',
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error:
+            'Image scanning requires GEMINI_API_KEY to be configured in Settings > Secrets.',
+        });
+        return;
+      }
+
+      const callGenerateWithRetry = async (
+        params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+      ) => {
+        try {
+          return await ai.models.generateContent(params);
+        } catch (firstErr) {
+          const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+          if (/503|UNAVAILABLE|high demand/i.test(msg)) {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            return await ai.models.generateContent(params);
+          }
+          throw firstErr;
+        }
+      };
+
+      try {
+        if (parsed.data.mode === 'menu') {
+          const response = await callGenerateWithRetry({
+            model: 'gemini-4-hydrogen',
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: parsed.data.mimeType,
+                    data: cleanBase64,
+                  },
+                },
+                {
+                  text:
+                    'Inspect this image (a printed restaurant menu, rate board, handwritten list, or dish photo) and extract all food dishes visible for Sadhana Foods. ' +
+                    'For each dish, return: name, category (must be one of: Biryani, Tandoori, Starters, Breads, Curries, Rice & Noodles), ' +
+                    'price (integer INR; if multiple sizes exist like Qtr/Half/Full, extract each as its own item; if no price is shown in a single dish photo, estimate a realistic Indian restaurant price like 180), ' +
+                    'dietary (Veg, Egg, or Non-Veg), spiceLevel (Mild, Medium, or Spicy), prepMinutes (integer 5-60), ' +
+                    'description (short appetizing 1-sentence description), highlightNote (short optional note like "Chef special" or ""), ' +
+                    `and imageKey (pick closest match from: ${IMAGE_KEYS.join(', ')}). Extract up to 25 items.`,
+                },
+              ],
+            },
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  items: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        name: { type: Type.STRING },
+                        category: { type: Type.STRING },
+                        price: { type: Type.NUMBER },
+                        dietary: { type: Type.STRING },
+                        spiceLevel: { type: Type.STRING },
+                        prepMinutes: { type: Type.INTEGER },
+                        description: { type: Type.STRING },
+                        highlightNote: { type: Type.STRING },
+                        imageKey: { type: Type.STRING },
+                      },
+                      required: ['name', 'category', 'price', 'dietary', 'spiceLevel', 'description'],
+                    },
+                  },
+                },
+                required: ['items'],
+              },
+            },
+          });
+
+          const rawText = (response.text ?? '{}').trim();
+          const parsedJson = JSON.parse(rawText) as {
+            summary?: string;
+            items?: Array<Record<string, unknown>>;
+          };
+          const rawItems = Array.isArray(parsedJson.items) ? parsedJson.items : [];
+          const normalized = rawItems
+            .slice(0, 25)
+            .map((entry) => {
+              const name = String(entry.name ?? '').trim().slice(0, 80);
+              if (name.length < 2) return null;
+              const category = DISH_CATEGORIES.includes(
+                String(entry.category) as MenuItem['category'],
+              )
+                ? (String(entry.category) as MenuItem['category'])
+                : 'Starters';
+              const rawPrice = Number(entry.price);
+              const price =
+                Number.isFinite(rawPrice) && rawPrice >= 1 && rawPrice <= 10000
+                  ? Math.round(rawPrice)
+                  : 150;
+              const dietary = (['Veg', 'Egg', 'Non-Veg'] as const).includes(
+                String(entry.dietary) as MenuItem['dietary'],
+              )
+                ? (String(entry.dietary) as MenuItem['dietary'])
+                : 'Non-Veg';
+              const spiceLevel = (['Mild', 'Medium', 'Spicy'] as const).includes(
+                String(entry.spiceLevel) as MenuItem['spiceLevel'],
+              )
+                ? (String(entry.spiceLevel) as MenuItem['spiceLevel'])
+                : 'Medium';
+              const rawPrep = Number(entry.prepMinutes);
+              const prepMinutes =
+                Number.isFinite(rawPrep) && rawPrep >= 1 && rawPrep <= 120
+                  ? Math.round(rawPrep)
+                  : 15;
+              const description =
+                String(entry.description ?? '').trim().slice(0, 320) ||
+                `Freshly prepared ${name} from the Sadhana Foods kitchen.`;
+              const highlightNote =
+                String(entry.highlightNote ?? '').trim().slice(0, 40) || undefined;
+              const imageKey = (IMAGE_KEYS as readonly string[]).includes(
+                String(entry.imageKey),
+              )
+                ? (String(entry.imageKey) as MenuItem['imageKey'])
+                : category === 'Biryani'
+                  ? 'biryani'
+                  : category === 'Tandoori'
+                    ? 'tandoori'
+                    : category === 'Breads'
+                      ? 'butter_naan'
+                      : category === 'Curries'
+                        ? 'chicken_curry'
+                        : category === 'Rice & Noodles'
+                          ? 'fried_rice'
+                          : 'chilli_gobi';
+
+              return {
+                name,
+                category,
+                price,
+                dietary,
+                spiceLevel,
+                prepMinutes,
+                description,
+                highlightNote,
+                imageKey,
+                available: true,
+              };
+            })
+            .filter((item): item is NonNullable<typeof item> => item !== null);
+
+          res.json({
+            mode: 'menu',
+            summary: parsedJson.summary ? String(parsedJson.summary) : undefined,
+            items: normalized,
+          });
+          return;
+        }
+
+        // Inventory bill / pantry scan mode
+        const response = await callGenerateWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: parsed.data.mimeType,
+                  data: cleanBase64,
+                },
+              },
+              {
+                text:
+                  'Inspect this image (a vendor grocery bill, wholesale receipt, stock sheet, or kitchen pantry/ingredient photo) and extract kitchen inventory stock items for an Indian restaurant. ' +
+                  'For each item return: name, category (must be one of: Proteins & Meat, Grains & Flours, Dairy & Fats, Spices & Masalas, Produce & Herbs, Sauces & Oils, Packaging), ' +
+                  'currentStock (numeric quantity visible or estimated), unit (kg, g, L, ml, pcs, trays, or packs), ' +
+                  'reorderLevel (sensible numeric minimum threshold), unitCostInr (numeric cost per unit in INR; derive from total/qty if total is printed), ' +
+                  'and supplier (vendor/store name from the bill if visible, else empty string). Extract up to 25 items.',
+              },
+            ],
+          },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: { type: Type.STRING },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                      currentStock: { type: Type.NUMBER },
+                      unit: { type: Type.STRING },
+                      reorderLevel: { type: Type.NUMBER },
+                      unitCostInr: { type: Type.NUMBER },
+                      supplier: { type: Type.STRING },
+                    },
+                    required: ['name', 'category', 'currentStock', 'unit', 'unitCostInr'],
+                  },
+                },
+              },
+              required: ['items'],
+            },
+          },
+        });
+
+        const rawText = (response.text ?? '{}').trim();
+        const parsedJson = JSON.parse(rawText) as {
+          summary?: string;
+          items?: Array<Record<string, unknown>>;
+        };
+        const rawItems = Array.isArray(parsedJson.items) ? parsedJson.items : [];
+        const normalized = rawItems
+          .slice(0, 25)
+          .map((entry) => {
+            const name = String(entry.name ?? '').trim().slice(0, 80);
+            if (name.length < 2) return null;
+            const category = INVENTORY_CATEGORIES.includes(
+              String(entry.category) as InventoryItem['category'],
+            )
+              ? (String(entry.category) as InventoryItem['category'])
+              : 'Produce & Herbs';
+            const rawStock = Number(entry.currentStock);
+            const currentStock =
+              Number.isFinite(rawStock) && rawStock >= 0 && rawStock <= 100000
+                ? Math.round(rawStock * 100) / 100
+                : 1;
+            const unit = String(entry.unit ?? 'kg').trim().slice(0, 24) || 'kg';
+            const rawReorder = Number(entry.reorderLevel);
+            const reorderLevel =
+              Number.isFinite(rawReorder) && rawReorder >= 0 && rawReorder <= 100000
+                ? Math.round(rawReorder * 100) / 100
+                : Math.max(1, Math.round(currentStock * 0.3 * 100) / 100);
+            const rawCost = Number(entry.unitCostInr);
+            const unitCostInr =
+              Number.isFinite(rawCost) && rawCost >= 0 && rawCost <= 100000
+                ? Math.round(rawCost * 100) / 100
+                : 0;
+            const supplier = String(entry.supplier ?? '').trim().slice(0, 80) || undefined;
+
+            return {
+              name,
+              category,
+              currentStock,
+              unit,
+              reorderLevel,
+              unitCostInr,
+              supplier,
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+
+        res.json({
+          mode: 'inventory',
+          summary: parsedJson.summary ? String(parsedJson.summary) : undefined,
+          items: normalized,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to scan image right now.';
+        if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(msg)) {
+          res.status(502).json({
+            error: 'Gemini API key error. Please verify GEMINI_API_KEY in Settings > Secrets.',
+          });
+          return;
+        }
+        if (/RESOURCE_EXHAUSTED|429|quota/i.test(msg)) {
+          res.status(429).json({
+            error:
+              'Image scan quota reached. Wait a moment or check billing in Settings > Secrets.',
+          });
+          return;
+        }
+        if (/503|UNAVAILABLE|high demand/i.test(msg)) {
+          res.status(503).json({
+            error:
+              'The vision service is experiencing temporary high demand. Please try scanning again in a few seconds.',
+          });
+          return;
+        }
+        res.status(500).json({ error: 'Could not analyze this image. Please try another photo.' });
+      }
+    },
+  );
+
   app.use(express.json({ limit: '1mb' }));
 
   app.use((_req, res, next) => {
@@ -740,8 +1199,22 @@ async function startServer() {
       });
     }
 
-    const total = lineItems.reduce((sum, item) => sum + item.price * item.qty, 0);
+    if (parsed.data.orderType === 'Delivery') {
+      const address = parsed.data.deliveryAddress?.trim() || '';
+      if (address.length < 5) {
+        res.status(400).json({ error: 'Please enter a delivery address (at least 5 characters).' });
+        return;
+      }
+    }
+
+    const subtotal = lineItems.reduce((sum, item) => sum + item.price * item.qty, 0);
+    const deliveryCharge =
+      parsed.data.orderType === 'Delivery'
+        ? Math.max(0, Math.round(state.settings.deliveryCharge ?? 0))
+        : 0;
+    const total = subtotal + deliveryCharge;
     const now = new Date();
+    const isDelivery = parsed.data.orderType === 'Delivery';
     const order: Order = {
       id: `SF${now.getTime().toString().slice(-6)}`,
       customerId: authUser.role === 'customer' ? authUser.id : undefined,
@@ -751,13 +1224,22 @@ async function startServer() {
       orderType: parsed.data.orderType,
       customer: resolvedCustomerName,
       phone: resolvedPhone,
+      customerEmail: authUser.email || undefined,
+      deliveryAddress: isDelivery ? parsed.data.deliveryAddress?.trim() : undefined,
+      deliveryCharge: isDelivery ? deliveryCharge : undefined,
       notes: parsed.data.notes || undefined,
       createdAt: now.toISOString(),
-      timeLabel: now.toLocaleTimeString('en-IN', {
+      timeLabel: `${now.toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'Asia/Kolkata',
+      })}, ${now.toLocaleTimeString('en-IN', {
         hour: '2-digit',
         minute: '2-digit',
         hour12: true,
-      }),
+        timeZone: 'Asia/Kolkata',
+      })}`,
     };
 
     state.orders = [order, ...state.orders].slice(0, 200);
@@ -960,9 +1442,325 @@ async function startServer() {
     state.settings = {
       ...state.settings,
       ...parsed.data,
+      deliveryCharge:
+        parsed.data.deliveryCharge !== undefined
+          ? Math.max(0, Math.round(parsed.data.deliveryCharge))
+          : state.settings.deliveryCharge ?? 0,
     };
     writeState(state);
     res.json({ settings: state.settings, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  // Admin-only Recipe Master CRUD routes
+  app.post('/api/recipes', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = createRecipeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid recipe payload.',
+      });
+      return;
+    }
+    const state = readState();
+    if (parsed.data.menuItemId !== undefined) {
+      const linkedDish = state.menu.find((m) => m.id === parsed.data.menuItemId);
+      if (!linkedDish) {
+        res.status(400).json({ error: 'Linked menu dish could not be found.' });
+        return;
+      }
+    }
+
+    const newRecipe: Recipe = {
+      id: `rec-${crypto.randomUUID().slice(0, 8)}`,
+      menuItemId: parsed.data.menuItemId,
+      name: parsed.data.name,
+      category: parsed.data.category as Recipe['category'],
+      yieldQty: parsed.data.yieldQty,
+      yieldUnit: parsed.data.yieldUnit,
+      prepMinutes: parsed.data.prepMinutes,
+      cookMinutes: parsed.data.cookMinutes,
+      ingredients: parsed.data.ingredients,
+      steps: parsed.data.steps,
+      chefNotes: parsed.data.chefNotes || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const existing = Array.isArray(state.recipes) ? state.recipes : INITIAL_RECIPES;
+    state.recipes = [newRecipe, ...existing];
+    writeState(state);
+    res.status(201).json({ recipe: newRecipe, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.patch('/api/recipes/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = updateRecipeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid recipe update.',
+      });
+      return;
+    }
+    const state = readState();
+    const existing = Array.isArray(state.recipes) ? state.recipes : INITIAL_RECIPES;
+    const idx = existing.findIndex((r) => r.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Recipe not found.' });
+      return;
+    }
+    if (parsed.data.menuItemId !== undefined) {
+      const linkedDish = state.menu.find((m) => m.id === parsed.data.menuItemId);
+      if (!linkedDish) {
+        res.status(400).json({ error: 'Linked menu dish could not be found.' });
+        return;
+      }
+    }
+
+    const current = existing[idx];
+    const updated: Recipe = {
+      ...current,
+      ...parsed.data,
+      category: (parsed.data.category ?? current.category) as Recipe['category'],
+      chefNotes:
+        parsed.data.chefNotes !== undefined
+          ? parsed.data.chefNotes || undefined
+          : current.chefNotes,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextRecipes = [...existing];
+    nextRecipes[idx] = updated;
+    state.recipes = nextRecipes;
+    writeState(state);
+    res.json({ recipe: updated, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.delete('/api/recipes/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    const existing = Array.isArray(state.recipes) ? state.recipes : INITIAL_RECIPES;
+    const nextRecipes = existing.filter((r) => r.id !== req.params.id);
+    if (nextRecipes.length === existing.length) {
+      res.status(404).json({ error: 'Recipe not found.' });
+      return;
+    }
+    state.recipes = nextRecipes;
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.post('/api/recipes/reset', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    state.recipes = INITIAL_RECIPES.map((rec) => ({
+      ...rec,
+      ingredients: rec.ingredients.map((i) => ({ ...i })),
+      steps: [...rec.steps],
+    }));
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  // Admin-only Inventory Management CRUD routes
+  app.post('/api/inventory', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = createInventorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid inventory item payload.',
+      });
+      return;
+    }
+    const state = readState();
+    const newItem: InventoryItem = {
+      id: `inv-${crypto.randomUUID().slice(0, 8)}`,
+      name: parsed.data.name,
+      category: parsed.data.category as InventoryItem['category'],
+      currentStock: Math.round(parsed.data.currentStock * 100) / 100,
+      unit: parsed.data.unit,
+      reorderLevel: Math.round(parsed.data.reorderLevel * 100) / 100,
+      unitCostInr: Math.round(parsed.data.unitCostInr * 100) / 100,
+      supplier: parsed.data.supplier || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    const existing = Array.isArray(state.inventory) ? state.inventory : INITIAL_INVENTORY;
+    state.inventory = [newItem, ...existing];
+    writeState(state);
+    res.status(201).json({ item: newItem, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.patch('/api/inventory/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = updateInventorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid inventory update.',
+      });
+      return;
+    }
+    const state = readState();
+    const existing = Array.isArray(state.inventory) ? state.inventory : INITIAL_INVENTORY;
+    const idx = existing.findIndex((i) => i.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Inventory item not found.' });
+      return;
+    }
+    const current = existing[idx];
+    const updated: InventoryItem = {
+      ...current,
+      ...parsed.data,
+      category: (parsed.data.category ?? current.category) as InventoryItem['category'],
+      supplier:
+        parsed.data.supplier !== undefined
+          ? parsed.data.supplier || undefined
+          : current.supplier,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [...existing];
+    next[idx] = updated;
+    state.inventory = next;
+    writeState(state);
+    res.json({ item: updated, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.patch('/api/inventory/:id/adjust', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = adjustInventorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid stock adjustment value.' });
+      return;
+    }
+    const state = readState();
+    const existing = Array.isArray(state.inventory) ? state.inventory : INITIAL_INVENTORY;
+    const idx = existing.findIndex((i) => i.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Inventory item not found.' });
+      return;
+    }
+    const current = existing[idx];
+    const nextStock = Math.max(
+      0,
+      Math.round((current.currentStock + parsed.data.delta) * 100) / 100,
+    );
+    const updated: InventoryItem = {
+      ...current,
+      currentStock: nextStock,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [...existing];
+    next[idx] = updated;
+    state.inventory = next;
+    writeState(state);
+    res.json({ item: updated, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.delete('/api/inventory/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    const existing = Array.isArray(state.inventory) ? state.inventory : INITIAL_INVENTORY;
+    const next = existing.filter((i) => i.id !== req.params.id);
+    if (next.length === existing.length) {
+      res.status(404).json({ error: 'Inventory item not found.' });
+      return;
+    }
+    state.inventory = next;
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.post('/api/inventory/reset', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    state.inventory = INITIAL_INVENTORY.map((item) => ({ ...item }));
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  // Admin-only Culinary Prep CRUD routes
+  app.post('/api/culinary', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = createCulinaryPrepSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid prep task payload.',
+      });
+      return;
+    }
+    const state = readState();
+    const recipes = Array.isArray(state.recipes) ? state.recipes : INITIAL_RECIPES;
+    if (parsed.data.recipeId && !recipes.some((r) => r.id === parsed.data.recipeId)) {
+      res.status(400).json({ error: 'Linked recipe could not be found.' });
+      return;
+    }
+    const newTask: CulinaryPrepTask = {
+      id: `prep-${crypto.randomUUID().slice(0, 8)}`,
+      recipeId: parsed.data.recipeId || undefined,
+      title: parsed.data.title,
+      station: parsed.data.station as CulinaryPrepTask['station'],
+      shift: parsed.data.shift as CulinaryPrepTask['shift'],
+      batchQty: parsed.data.batchQty,
+      batchUnit: parsed.data.batchUnit,
+      assignedChef: parsed.data.assignedChef || undefined,
+      status: parsed.data.status,
+      notes: parsed.data.notes || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    const existing = Array.isArray(state.culinaryPrep)
+      ? state.culinaryPrep
+      : INITIAL_CULINARY_PREP;
+    state.culinaryPrep = [newTask, ...existing];
+    writeState(state);
+    res.status(201).json({ task: newTask, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.patch('/api/culinary/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const parsed = updateCulinaryPrepSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid prep task update.',
+      });
+      return;
+    }
+    const state = readState();
+    const existing = Array.isArray(state.culinaryPrep)
+      ? state.culinaryPrep
+      : INITIAL_CULINARY_PREP;
+    const idx = existing.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Prep task not found.' });
+      return;
+    }
+    const current = existing[idx];
+    const updated: CulinaryPrepTask = {
+      ...current,
+      ...parsed.data,
+      station: (parsed.data.station ?? current.station) as CulinaryPrepTask['station'],
+      shift: (parsed.data.shift ?? current.shift) as CulinaryPrepTask['shift'],
+      assignedChef:
+        parsed.data.assignedChef !== undefined
+          ? parsed.data.assignedChef || undefined
+          : current.assignedChef,
+      notes:
+        parsed.data.notes !== undefined
+          ? parsed.data.notes || undefined
+          : current.notes,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [...existing];
+    next[idx] = updated;
+    state.culinaryPrep = next;
+    writeState(state);
+    res.json({ task: updated, state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.delete('/api/culinary/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    const existing = Array.isArray(state.culinaryPrep)
+      ? state.culinaryPrep
+      : INITIAL_CULINARY_PREP;
+    const next = existing.filter((t) => t.id !== req.params.id);
+    if (next.length === existing.length) {
+      res.status(404).json({ error: 'Prep task not found.' });
+      return;
+    }
+    state.culinaryPrep = next;
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
+  });
+
+  app.post('/api/culinary/reset', requireAdmin, (req: AuthedRequest, res) => {
+    const state = readState();
+    state.culinaryPrep = INITIAL_CULINARY_PREP.map((task) => ({ ...task }));
+    writeState(state);
+    res.json({ state: scopeStateForUser(state, req.authUser) });
   });
 
   const isProd =

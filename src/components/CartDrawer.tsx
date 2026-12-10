@@ -31,6 +31,7 @@ interface CartDrawerProps {
     customer: string;
     phone: string;
     orderType: OrderType;
+    deliveryAddress?: string;
     notes: string;
   }) => Promise<string | null>;
 }
@@ -51,7 +52,8 @@ export function CartDrawer({
 }: CartDrawerProps) {
   const [customer, setCustomer] = useState('');
   const [phone, setPhone] = useState('');
-  const [orderType, setOrderType] = useState<OrderType>('Takeaway');
+  const [orderType, setOrderType] = useState<OrderType>('Delivery');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [copiedPlatform, setCopiedPlatform] = useState<string | null>(null);
@@ -79,6 +81,9 @@ export function CartDrawer({
   const unavailableInBag = cartItems.filter((m) => !m.available);
   const itemCount = cartItems.reduce((sum, m) => sum + (cart[m.id] || 0), 0);
   const subtotal = cartItems.reduce((sum, m) => sum + m.price * (cart[m.id] || 0), 0);
+  const activeDeliveryCharge =
+    orderType === 'Delivery' ? Math.max(0, Math.round(settings.deliveryCharge ?? 0)) : 0;
+  const orderTotal = subtotal + activeDeliveryCharge;
 
   const hasDeliveryLinks = Boolean(
     settings.ownlyUrl || settings.swiggyUrl || settings.zomatoUrl,
@@ -125,11 +130,16 @@ export function CartDrawer({
       setError('Please enter a valid 10-digit mobile number for order updates.');
       return;
     }
+    if (orderType === 'Delivery' && deliveryAddress.trim().length < 5) {
+      setError('Please enter your delivery address (at least 5 characters).');
+      return;
+    }
 
     const errMsg = await onPlaceOrder({
       customer: customer.trim() || 'Guest',
       phone: phone.trim(),
       orderType,
+      deliveryAddress: orderType === 'Delivery' ? deliveryAddress.trim() : undefined,
       notes: notes.trim(),
     });
 
@@ -137,6 +147,7 @@ export function CartDrawer({
       setError(errMsg);
     } else {
       setNotes('');
+      setDeliveryAddress('');
       setError(null);
     }
   };
@@ -336,14 +347,17 @@ export function CartDrawer({
                   Order preference
                 </label>
                 <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-muted rounded-lg">
-                  {(['Takeaway', 'Dine-in'] as OrderType[]).map((type) => {
+                  {(['Dine-in', 'Delivery'] as OrderType[]).map((type) => {
                     const active = orderType === type;
                     return (
                       <button
                         key={type}
                         type="button"
-                        onClick={() => setOrderType(type)}
-                        className={`py-2 min-h-[38px] rounded-md text-sm font-semibold transition-colors ${
+                        onClick={() => {
+                          setOrderType(type);
+                          if (error) setError(null);
+                        }}
+                        className={`py-2 min-h-[38px] rounded-md text-xs sm:text-sm font-semibold transition-colors ${
                           active
                             ? 'bg-crimson text-white shadow-xs'
                             : 'text-ink-secondary hover:text-ink'
@@ -398,19 +412,50 @@ export function CartDrawer({
                   />
                 </div>
 
+                {orderType === 'Delivery' && (
+                  <div>
+                    <label
+                      htmlFor="checkout-address"
+                      className="block text-xs font-semibold text-ink mb-1.5"
+                    >
+                      Delivery address <span className="text-crimson">*</span>
+                    </label>
+                    <textarea
+                      id="checkout-address"
+                      rows={2}
+                      value={deliveryAddress}
+                      onChange={(e) => {
+                        setDeliveryAddress(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="Flat / house no., building, street, Electronic City landmark…"
+                      maxLength={240}
+                      required
+                      className="w-full p-3 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors resize-none"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label
                     htmlFor="checkout-notes"
                     className="block text-xs font-semibold text-ink mb-1.5"
                   >
-                    Cooking instructions <span className="font-normal text-ink-muted">(optional)</span>
+                    {orderType === 'Delivery'
+                      ? 'Delivery & cooking instructions'
+                      : 'Cooking instructions'}{' '}
+                    <span className="font-normal text-ink-muted">(optional)</span>
                   </label>
                   <textarea
                     id="checkout-notes"
                     rows={2}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Less spicy, extra raita, pack separately…"
+                    placeholder={
+                      orderType === 'Delivery'
+                        ? 'Call on arrival, less spicy, extra raita…'
+                        : 'Less spicy, extra raita, table preference…'
+                    }
                     maxLength={240}
                     className="w-full p-3 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors resize-none"
                   />
@@ -434,13 +479,26 @@ export function CartDrawer({
                   <span>Item total</span>
                   <span className="tabular-nums">{formatINR(subtotal)}</span>
                 </div>
-                <div className="flex justify-between text-ink-secondary">
-                  <span>Platform & packaging fee</span>
-                  <span className="text-forest font-medium tabular-nums">₹0</span>
-                </div>
+                {orderType === 'Delivery' ? (
+                  <div className="flex justify-between text-ink-secondary">
+                    <span>Delivery charge</span>
+                    <span className="font-medium text-ink tabular-nums">
+                      {activeDeliveryCharge > 0 ? formatINR(activeDeliveryCharge) : '₹0'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex justify-between text-ink-secondary">
+                    <span>Platform & packaging fee</span>
+                    <span className="text-forest font-medium tabular-nums">₹0</span>
+                  </div>
+                )}
                 <div className="pt-2 border-t border-hairline flex justify-between text-base font-semibold text-ink">
-                  <span>Total payable at counter</span>
-                  <span className="tabular-nums">{formatINR(subtotal)}</span>
+                  <span>
+                    {orderType === 'Delivery'
+                      ? 'Total payable'
+                      : 'Total payable at counter'}
+                  </span>
+                  <span className="tabular-nums">{formatINR(orderTotal)}</span>
                 </div>
               </div>
 
@@ -454,7 +512,7 @@ export function CartDrawer({
                   <span>
                     {submitting
                       ? 'Sending to kitchen…'
-                      : `Place ${orderType.toLowerCase()} order · ${formatINR(subtotal)}`}
+                      : `Place ${orderType.toLowerCase()} order · ${formatINR(orderTotal)}`}
                   </span>
                 </button>
               ) : (
@@ -464,12 +522,14 @@ export function CartDrawer({
                   className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[48px] rounded-lg bg-crimson text-white text-sm font-semibold hover:bg-crimson-hover transition-colors tabular-nums"
                 >
                   <Lock className="w-4 h-4" />
-                  <span>Sign in to order · {formatINR(subtotal)}</span>
+                  <span>Sign in to order · {formatINR(orderTotal)}</span>
                 </button>
               )}
 
               <p className="text-[11px] text-ink-muted text-center">
-                Pay via UPI or cash when you pick up or dine at the counter.
+                {orderType === 'Delivery'
+                  ? 'Pay via UPI or cash on delivery.'
+                  : 'Pay via UPI or cash when you dine at the counter.'}
               </p>
 
               {hasDeliveryLinks && (

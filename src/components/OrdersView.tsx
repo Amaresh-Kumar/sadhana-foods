@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Check, Lock, Printer, RefreshCw, Search, Utensils } from 'lucide-react';
+import { ArrowLeft, Check, Lock, ReceiptText, RefreshCw, Search, Utensils } from 'lucide-react';
 import { BRAND_LOGO_URL, formatINR } from '../data/defaultSadhana.ts';
 import type { AuthUser, Order, OrderStatus, StoreSettings } from '../types/sadhana.ts';
 
@@ -12,6 +12,23 @@ interface OrdersViewProps {
   onRefresh: () => void;
   onBackToMenu: () => void;
   onOpenCustomerAuth: () => void;
+  onViewBill: (order: Order) => void;
+}
+
+function formatOrderStamp(order: Order): string {
+  const parsed = new Date(order.createdAt);
+  if (Number.isNaN(parsed.getTime())) return order.timeLabel;
+  const datePart = parsed.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timePart = parsed.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart}, ${timePart}`;
 }
 
 const PROGRESS_STEPS: OrderStatus[] = ['Received', 'Preparing', 'Ready', 'Completed'];
@@ -39,6 +56,7 @@ export function OrdersView({
   onRefresh,
   onBackToMenu,
   onOpenCustomerAuth,
+  onViewBill,
 }: OrdersViewProps) {
   const [query, setQuery] = useState('');
 
@@ -157,7 +175,7 @@ export function OrdersView({
             </div>
             <h2 className="font-display text-xl font-semibold text-ink">No orders yet</h2>
             <p className="mt-2 text-sm text-ink-muted max-w-sm mx-auto leading-relaxed">
-              Once you place a takeaway or dine-in order, your receipt and live kitchen
+              Once you place a delivery or dine-in order, your receipt and live kitchen
               status updates will appear here.
             </p>
             <button
@@ -221,12 +239,12 @@ export function OrdersView({
                           </>
                         )}
                       </div>
-                      <p className="mt-1 text-xs text-ink-muted">
+                      <p className="mt-1 text-xs text-ink-muted tabular-nums">
                         {order.orderType}
                         <span aria-hidden="true" className="mx-1.5">
                           ·
                         </span>
-                        {order.timeLabel}
+                        {formatOrderStamp(order)}
                         <span aria-hidden="true" className="mx-1.5">
                           ·
                         </span>
@@ -240,11 +258,11 @@ export function OrdersView({
                       </span>
                       <button
                         type="button"
-                        onClick={() => window.print()}
-                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-hairline-strong text-xs font-medium text-ink-secondary hover:text-ink hover:border-ink/30 transition-colors"
+                        onClick={() => onViewBill(order)}
+                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-hairline-strong text-xs font-semibold text-ink hover:border-crimson hover:text-crimson transition-colors whitespace-nowrap"
                       >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Print</span>
+                        <ReceiptText className="w-3.5 h-3.5" />
+                        <span>View bill</span>
                       </button>
                     </div>
                   </div>
@@ -316,8 +334,20 @@ export function OrdersView({
                         </span>
                       </div>
                     ))}
-                    {order.notes && (
+                    {typeof order.deliveryCharge === 'number' && order.deliveryCharge > 0 && (
+                      <div className="flex items-center justify-between text-sm text-ink-secondary">
+                        <span>Delivery charge</span>
+                        <span className="tabular-nums">{formatINR(order.deliveryCharge)}</span>
+                      </div>
+                    )}
+                    {order.deliveryAddress && (
                       <p className="pt-2 text-xs text-ink-muted">
+                        Delivery to:{' '}
+                        <span className="text-ink-secondary">{order.deliveryAddress}</span>
+                      </p>
+                    )}
+                    {order.notes && (
+                      <p className="pt-1 text-xs text-ink-muted">
                         Note: <span className="text-ink-secondary">{order.notes}</span>
                       </p>
                     )}

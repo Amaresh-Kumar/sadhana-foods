@@ -5,8 +5,10 @@ import {
   LogOut,
   Pencil,
   Plus,
+  ReceiptText,
   RefreshCw,
   RotateCcw,
+  ScanLine,
   Star,
   Trash2,
   X,
@@ -22,24 +24,48 @@ import {
 import { IMAGE_KEY_OPTIONS } from '../lib/dishImages.ts';
 import type {
   AuthUser,
+  CulinaryPrepTask,
   DietaryType,
   DishCategory,
   DishImageKey,
+  InventoryItem,
   MenuItem,
   Order,
   OrderStatus,
+  Recipe,
   Review,
   SpiceLevel,
   StoreSettings,
 } from '../types/sadhana.ts';
+import type {
+  CulinaryPrepPayload,
+  InventoryItemPayload,
+  RecipePayload,
+} from '../lib/sadhanaApi.ts';
+import { CulinaryPanel } from './CulinaryPanel.tsx';
 import { DietaryMark } from './DietaryMark.tsx';
 import { DishImage } from './DishImage.tsx';
+import { InventoryPanel } from './InventoryPanel.tsx';
+import { RecipeMasterPanel } from './RecipeMasterPanel.tsx';
+import { SalesPanel } from './SalesPanel.tsx';
+import { ScanItemsModal } from './ScanItemsModal.tsx';
 
-type AdminTab = 'orders' | 'menu' | 'reviews' | 'settings';
+type AdminTab =
+  | 'orders'
+  | 'menu'
+  | 'recipes'
+  | 'inventory'
+  | 'culinary'
+  | 'sales'
+  | 'reviews'
+  | 'settings';
 
 interface AdminDashboardProps {
   menu: MenuItem[];
   orders: Order[];
+  recipes: Recipe[];
+  inventory: InventoryItem[];
+  culinaryPrep: CulinaryPrepTask[];
   reviews: Review[];
   settings: StoreSettings;
   adminUser: AuthUser;
@@ -55,8 +81,28 @@ interface AdminDashboardProps {
   onUpdateDish: (id: number, patch: Partial<Omit<MenuItem, 'id'>>) => Promise<void>;
   onDeleteDish: (id: number) => Promise<void>;
   onResetMenu: () => Promise<void>;
+  onCreateRecipe: (payload: RecipePayload) => Promise<void>;
+  onUpdateRecipe: (id: string, patch: Partial<RecipePayload>) => Promise<void>;
+  onDeleteRecipe: (id: string) => Promise<void>;
+  onResetRecipes: () => Promise<void>;
+  onCreateInventoryItem: (payload: InventoryItemPayload) => Promise<void>;
+  onUpdateInventoryItem: (
+    id: string,
+    patch: Partial<InventoryItemPayload>,
+  ) => Promise<void>;
+  onAdjustInventoryStock: (id: string, delta: number) => Promise<void>;
+  onDeleteInventoryItem: (id: string) => Promise<void>;
+  onResetInventory: () => Promise<void>;
+  onCreateCulinaryTask: (payload: CulinaryPrepPayload) => Promise<void>;
+  onUpdateCulinaryTask: (
+    id: string,
+    patch: Partial<CulinaryPrepPayload>,
+  ) => Promise<void>;
+  onDeleteCulinaryTask: (id: string) => Promise<void>;
+  onResetCulinary: () => Promise<void>;
   onDeleteReview: (reviewId: string) => Promise<void>;
   onSaveSettings: (patch: Partial<StoreSettings>) => Promise<void>;
+  onViewBill: (order: Order) => void;
 }
 
 interface DishFormState {
@@ -88,6 +134,9 @@ const EMPTY_DISH_FORM: DishFormState = {
 export function AdminDashboard({
   menu,
   orders,
+  recipes,
+  inventory,
+  culinaryPrep,
   reviews,
   settings,
   adminUser,
@@ -103,8 +152,22 @@ export function AdminDashboard({
   onUpdateDish,
   onDeleteDish,
   onResetMenu,
+  onCreateRecipe,
+  onUpdateRecipe,
+  onDeleteRecipe,
+  onResetRecipes,
+  onCreateInventoryItem,
+  onUpdateInventoryItem,
+  onAdjustInventoryStock,
+  onDeleteInventoryItem,
+  onResetInventory,
+  onCreateCulinaryTask,
+  onUpdateCulinaryTask,
+  onDeleteCulinaryTask,
+  onResetCulinary,
   onDeleteReview,
   onSaveSettings,
+  onViewBill,
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('orders');
   const [orderFilter, setOrderFilter] = useState<'All' | 'Active' | OrderStatus>('All');
@@ -121,6 +184,7 @@ export function AdminDashboard({
   const [dishForm, setDishForm] = useState<DishFormState>(EMPTY_DISH_FORM);
   const [dishFormError, setDishFormError] = useState<string | null>(null);
   const [savingDish, setSavingDish] = useState(false);
+  const [scanMenuOpen, setScanMenuOpen] = useState(false);
 
   // Settings form state
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(settings);
@@ -263,6 +327,10 @@ export function AdminDashboard({
         ownlyUrl: settingsDraft.ownlyUrl.trim(),
         swiggyUrl: settingsDraft.swiggyUrl.trim(),
         zomatoUrl: settingsDraft.zomatoUrl.trim(),
+        deliveryCharge: Math.max(
+          0,
+          Math.min(1000, Math.round(Number(settingsDraft.deliveryCharge) || 0)),
+        ),
       });
       setSettingsSavedMsg('Store settings saved.');
     } catch (err) {
@@ -394,14 +462,14 @@ export function AdminDashboard({
           <div
             role="tablist"
             aria-label="Admin sections"
-            className="inline-flex items-center gap-1 p-1 bg-surface-muted rounded-lg"
+            className="flex flex-wrap items-center gap-1 p-1 bg-surface-muted rounded-lg"
           >
             <button
               type="button"
               role="tab"
               aria-selected={tab === 'orders'}
               onClick={() => setTab('orders')}
-              className={`px-4 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap transition-colors tabular-nums ${
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                 tab === 'orders'
                   ? 'bg-crimson text-white shadow-xs'
                   : 'text-ink-secondary hover:text-ink'
@@ -414,7 +482,7 @@ export function AdminDashboard({
               role="tab"
               aria-selected={tab === 'menu'}
               onClick={() => setTab('menu')}
-              className={`px-4 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap transition-colors tabular-nums ${
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                 tab === 'menu'
                   ? 'bg-crimson text-white shadow-xs'
                   : 'text-ink-secondary hover:text-ink'
@@ -425,9 +493,61 @@ export function AdminDashboard({
             <button
               type="button"
               role="tab"
+              aria-selected={tab === 'recipes'}
+              onClick={() => setTab('recipes')}
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                tab === 'recipes'
+                  ? 'bg-crimson text-white shadow-xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              Recipe master ({recipes.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'inventory'}
+              onClick={() => setTab('inventory')}
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                tab === 'inventory'
+                  ? 'bg-crimson text-white shadow-xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              Inventory ({inventory.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'culinary'}
+              onClick={() => setTab('culinary')}
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                tab === 'culinary'
+                  ? 'bg-crimson text-white shadow-xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              Culinary ({culinaryPrep.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'sales'}
+              onClick={() => setTab('sales')}
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                tab === 'sales'
+                  ? 'bg-crimson text-white shadow-xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              Sales
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={tab === 'reviews'}
               onClick={() => setTab('reviews')}
-              className={`px-4 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap transition-colors tabular-nums ${
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                 tab === 'reviews'
                   ? 'bg-crimson text-white shadow-xs'
                   : 'text-ink-secondary hover:text-ink'
@@ -440,7 +560,7 @@ export function AdminDashboard({
               role="tab"
               aria-selected={tab === 'settings'}
               onClick={openSettingsTab}
-              className={`px-4 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap transition-colors ${
+              className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 tab === 'settings'
                   ? 'bg-crimson text-white shadow-xs'
                   : 'text-ink-secondary hover:text-ink'
@@ -488,6 +608,15 @@ export function AdminDashboard({
 
               <button
                 type="button"
+                onClick={() => setScanMenuOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-hairline-strong bg-surface text-xs sm:text-sm font-semibold text-ink hover:border-crimson hover:text-crimson transition-colors whitespace-nowrap"
+              >
+                <ScanLine className="w-4 h-4" />
+                <span>Scan image</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={openAddDishModal}
                 className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-lg bg-crimson text-white text-xs sm:text-sm font-semibold hover:bg-crimson-hover transition-colors whitespace-nowrap"
               >
@@ -529,7 +658,7 @@ export function AdminDashboard({
                     : `No ${orderFilter.toLowerCase()} orders`}
                 </p>
                 <p className="mt-2 text-sm text-ink-muted">
-                  New takeaway and dine-in orders placed on the storefront appear here
+                  New delivery and dine-in orders placed on the storefront appear here
                   automatically.
                 </p>
               </div>
@@ -569,14 +698,36 @@ export function AdminDashboard({
                           <span aria-hidden="true" className="mx-1.5">
                             ·
                           </span>
-                          <span>{order.timeLabel}</span>
+                          <span>
+                            {(() => {
+                              const parsed = new Date(order.createdAt);
+                              if (Number.isNaN(parsed.getTime())) return order.timeLabel;
+                              return `${parsed.toLocaleDateString('en-IN', {
+                                day: '2-digit',
+                                month: 'short',
+                                year: 'numeric',
+                              })}, ${parsed.toLocaleTimeString('en-IN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                hour12: true,
+                              })}`;
+                            })()}
+                          </span>
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-2.5 shrink-0">
                         <span className="text-lg font-semibold text-crimson tabular-nums">
                           {formatINR(order.total)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => onViewBill(order)}
+                          className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-hairline-strong text-xs font-semibold text-ink hover:border-crimson hover:text-crimson transition-colors whitespace-nowrap"
+                        >
+                          <ReceiptText className="w-3.5 h-3.5" />
+                          <span>Bill</span>
+                        </button>
                         {confirmDeleteOrderId === order.id ? (
                           <div className="inline-flex items-center gap-1.5 text-xs">
                             <button
@@ -613,6 +764,14 @@ export function AdminDashboard({
                     <p className="mt-3 text-sm text-ink leading-relaxed">
                       {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
                     </p>
+                    {order.deliveryAddress && (
+                      <p className="mt-1.5 text-xs text-ink-secondary">
+                        Delivery address: {order.deliveryAddress}
+                        {typeof order.deliveryCharge === 'number' && order.deliveryCharge > 0
+                          ? ` · Delivery charge ${formatINR(order.deliveryCharge)}`
+                          : ''}
+                      </p>
+                    )}
                     {order.notes && (
                       <p className="mt-1.5 text-xs text-ink-secondary">
                         Kitchen note: {order.notes}
@@ -935,7 +1094,48 @@ export function AdminDashboard({
           </div>
         )}
 
-        {/* TAB 4: STORE INFO & SETTINGS */}
+        {/* TAB 3: RECIPE MASTER */}
+        {tab === 'recipes' && (
+          <RecipeMasterPanel
+            recipes={recipes}
+            menu={menu}
+            onCreateRecipe={onCreateRecipe}
+            onUpdateRecipe={onUpdateRecipe}
+            onDeleteRecipe={onDeleteRecipe}
+            onResetRecipes={onResetRecipes}
+          />
+        )}
+
+        {/* TAB 4: INVENTORY MANAGEMENT */}
+        {tab === 'inventory' && (
+          <InventoryPanel
+            inventory={inventory}
+            onCreateItem={onCreateInventoryItem}
+            onUpdateItem={onUpdateInventoryItem}
+            onAdjustStock={onAdjustInventoryStock}
+            onDeleteItem={onDeleteInventoryItem}
+            onResetInventory={onResetInventory}
+          />
+        )}
+
+        {/* TAB 5: CULINARY PREP & STATIONS */}
+        {tab === 'culinary' && (
+          <CulinaryPanel
+            tasks={culinaryPrep}
+            recipes={recipes}
+            onCreateTask={onCreateCulinaryTask}
+            onUpdateTask={onUpdateCulinaryTask}
+            onDeleteTask={onDeleteCulinaryTask}
+            onResetCulinary={onResetCulinary}
+          />
+        )}
+
+        {/* TAB 6: SALES ANALYTICS */}
+        {tab === 'sales' && (
+          <SalesPanel orders={orders} menu={menu} recipes={recipes} />
+        )}
+
+        {/* TAB 7: STORE INFO & SETTINGS */}
         {tab === 'settings' && (
           <form
             onSubmit={handleSettingsSubmit}
@@ -947,7 +1147,7 @@ export function AdminDashboard({
                   Storefront availability
                 </h2>
                 <p className="text-xs text-ink-muted mt-1">
-                  Pause or resume takeaway and dine-in checkout on the customer website.
+                  Pause or resume delivery and dine-in checkout on the customer website.
                 </p>
               </div>
               <button
@@ -1027,6 +1227,39 @@ export function AdminDashboard({
                 required
                 className="w-full p-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink resize-none"
               />
+            </div>
+
+            <div className="pt-4 border-t border-hairline space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Delivery charge</h3>
+                <p className="text-xs text-ink-muted mt-0.5">
+                  Set the delivery fee (in ₹) added to direct Delivery orders placed on the
+                  storefront. Set 0 for free delivery.
+                </p>
+                <div className="mt-2.5 max-w-[200px]">
+                  <label
+                    htmlFor="admin-delivery-charge"
+                    className="block text-xs font-semibold text-ink mb-1.5"
+                  >
+                    Delivery charge (₹)
+                  </label>
+                  <input
+                    id="admin-delivery-charge"
+                    type="number"
+                    min={0}
+                    max={1000}
+                    step={1}
+                    value={settingsDraft.deliveryCharge ?? 0}
+                    onChange={(e) =>
+                      setSettingsDraft((p) => ({
+                        ...p,
+                        deliveryCharge: Math.max(0, Math.min(1000, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink tabular-nums"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="pt-4 border-t border-hairline space-y-4">
@@ -1365,6 +1598,17 @@ export function AdminDashboard({
           </div>
         </div>
       )}
+
+      <ScanItemsModal
+        open={scanMenuOpen}
+        mode="menu"
+        onClose={() => setScanMenuOpen(false)}
+        onImportMenuDishes={async (dishes) => {
+          for (const dish of dishes) {
+            await onCreateDish(dish);
+          }
+        }}
+      />
     </section>
   );
 }

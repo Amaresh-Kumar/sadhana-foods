@@ -130,7 +130,7 @@ export function CustomerAuthModal({
                 {mode === 'login' ? 'Customer sign in' : 'Create customer account'}
               </h2>
               <p className="text-xs text-ink-muted mt-0.5">
-                Order takeaway &amp; track your kitchen status
+                Place orders &amp; track your kitchen status
               </p>
             </div>
           </div>

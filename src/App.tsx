@@ -6,37 +6,61 @@ import { CartDrawer } from './components/CartDrawer.tsx';
 import { CustomerAuthModal } from './components/CustomerAuthModal.tsx';
 import { DishDetailModal } from './components/DishDetailModal.tsx';
 import { MenuCatalogSection } from './components/MenuCatalogSection.tsx';
+import { OrderBillModal } from './components/OrderBillModal.tsx';
 import { OrdersView } from './components/OrdersView.tsx';
 import { OwnlyAndVisitSection } from './components/OwnlyAndVisitSection.tsx';
 import { ReviewsSection } from './components/ReviewsSection.tsx';
 import { SiteFooter } from './components/SiteFooter.tsx';
 import { StorefrontHero } from './components/StorefrontHero.tsx';
 import { TopBar } from './components/TopBar.tsx';
-import { INITIAL_REVIEWS, formatINR } from './data/defaultSadhana.ts';
 import {
+  INITIAL_CULINARY_PREP,
+  INITIAL_INVENTORY,
+  INITIAL_RECIPES,
+  INITIAL_REVIEWS,
+  formatINR,
+} from './data/defaultSadhana.ts';
+import {
+  type CulinaryPrepPayload,
+  type InventoryItemPayload,
+  type RecipePayload,
   type SubmitReviewPayload,
+  adjustInventoryStock,
+  createCulinaryTask,
+  createInventoryItem,
   createMenuDish,
+  createRecipe,
+  deleteCulinaryTask,
+  deleteInventoryItem,
   deleteMenuDish,
   deleteOrder,
+  deleteRecipe,
   deleteReview,
   fetchAuthStatus,
   fetchServerState,
   loadCachedCart,
   loadCachedState,
   patchOrderStatus,
+  resetDefaultCulinary,
+  resetDefaultInventory,
   resetDefaultMenu,
+  resetDefaultRecipes,
   saveCachedCart,
   saveCachedState,
   setAuthToken,
   submitOrder,
   submitReview,
+  updateCulinaryTask,
+  updateInventoryItem,
   updateMenuDish,
+  updateRecipe,
   updateStoreSettings,
 } from './lib/sadhanaApi.ts';
 import type {
   AppView,
   AuthUser,
   MenuItem,
+  Order,
   OrderStatus,
   OrderType,
   SadhanaState,
@@ -66,6 +90,8 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [selectedDish, setSelectedDish] = useState<MenuItem | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
+  const [billOrder, setBillOrder] = useState<Order | null>(null);
+  const [billJustPlaced, setBillJustPlaced] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -244,6 +270,7 @@ export default function App() {
       customer: string;
       phone: string;
       orderType: OrderType;
+      deliveryAddress?: string;
       notes: string;
     }): Promise<string | null> => {
       if (!authUser) {
@@ -263,6 +290,7 @@ export default function App() {
           customer: details.customer,
           phone: details.phone,
           orderType: details.orderType,
+          deliveryAddress: details.deliveryAddress || undefined,
           notes: details.notes || undefined,
           items,
         });
@@ -270,8 +298,10 @@ export default function App() {
         setCart({});
         setCartOpen(false);
         setHighlightedOrderId(res.order.id);
+        setBillOrder(res.order);
+        setBillJustPlaced(true);
         handleNavigate('orders');
-        showToast(`Order ${res.order.id} placed. Sent to the kitchen.`);
+        showToast(`Order ${res.order.id} placed. Bill generated.`);
         return null;
       } catch (err) {
         return err instanceof Error ? err.message : 'Unable to place order right now.';
@@ -405,23 +435,167 @@ export default function App() {
     [showToast],
   );
 
+  const handleCreateRecipe = useCallback(
+    async (payload: RecipePayload) => {
+      const res = await createRecipe(payload);
+      setState(res.state);
+      showToast(`Recipe "${res.recipe.name}" added.`);
+    },
+    [showToast],
+  );
+
+  const handleUpdateRecipe = useCallback(
+    async (id: string, patch: Partial<RecipePayload>) => {
+      const res = await updateRecipe(id, patch);
+      setState(res.state);
+      showToast(`Recipe "${res.recipe.name}" updated.`);
+    },
+    [showToast],
+  );
+
+  const handleDeleteRecipe = useCallback(
+    async (id: string) => {
+      try {
+        const res = await deleteRecipe(id);
+        setState(res.state);
+        showToast('Recipe removed.');
+      } catch {
+        showToast('Could not remove recipe.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleResetRecipes = useCallback(async () => {
+    try {
+      const res = await resetDefaultRecipes();
+      setState(res.state);
+      showToast('Starter recipes restored.');
+    } catch {
+      showToast('Could not restore starter recipes.');
+    }
+  }, [showToast]);
+
+  const handleCreateInventoryItem = useCallback(
+    async (payload: InventoryItemPayload) => {
+      const res = await createInventoryItem(payload);
+      setState(res.state);
+      showToast(`"${res.item.name}" added to inventory.`);
+    },
+    [showToast],
+  );
+
+  const handleUpdateInventoryItem = useCallback(
+    async (id: string, patch: Partial<InventoryItemPayload>) => {
+      const res = await updateInventoryItem(id, patch);
+      setState(res.state);
+      showToast(`"${res.item.name}" updated.`);
+    },
+    [showToast],
+  );
+
+  const handleAdjustInventoryStock = useCallback(
+    async (id: string, delta: number) => {
+      try {
+        const res = await adjustInventoryStock(id, delta);
+        setState(res.state);
+        showToast(`${res.item.name}: ${res.item.currentStock} ${res.item.unit}.`);
+      } catch {
+        showToast('Could not adjust stock.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteInventoryItem = useCallback(
+    async (id: string) => {
+      try {
+        const res = await deleteInventoryItem(id);
+        setState(res.state);
+        showToast('Inventory item removed.');
+      } catch {
+        showToast('Could not remove inventory item.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleResetInventory = useCallback(async () => {
+    try {
+      const res = await resetDefaultInventory();
+      setState(res.state);
+      showToast('Starter inventory restored.');
+    } catch {
+      showToast('Could not restore starter inventory.');
+    }
+  }, [showToast]);
+
+  const handleCreateCulinaryTask = useCallback(
+    async (payload: CulinaryPrepPayload) => {
+      const res = await createCulinaryTask(payload);
+      setState(res.state);
+      showToast(`Prep task "${res.task.title}" added.`);
+    },
+    [showToast],
+  );
+
+  const handleUpdateCulinaryTask = useCallback(
+    async (id: string, patch: Partial<CulinaryPrepPayload>) => {
+      try {
+        const res = await updateCulinaryTask(id, patch);
+        setState(res.state);
+        showToast(`"${res.task.title}" updated.`);
+      } catch {
+        showToast('Could not update prep task.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteCulinaryTask = useCallback(
+    async (id: string) => {
+      try {
+        const res = await deleteCulinaryTask(id);
+        setState(res.state);
+        showToast('Prep task removed.');
+      } catch {
+        showToast('Could not remove prep task.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleResetCulinary = useCallback(async () => {
+    try {
+      const res = await resetDefaultCulinary();
+      setState(res.state);
+      showToast('Starter culinary prep restored.');
+    } catch {
+      showToast('Could not restore starter culinary prep.');
+    }
+  }, [showToast]);
+
   const reviews = state.reviews ?? INITIAL_REVIEWS;
+  const recipes = state.recipes ?? INITIAL_RECIPES;
+  const inventory = state.inventory ?? INITIAL_INVENTORY;
+  const culinaryPrep = state.culinaryPrep ?? INITIAL_CULINARY_PREP;
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
-      <TopBar
-        view={view}
-        authUser={authUser}
-        onNavigate={handleNavigate}
-        cartCount={cartCount}
-        cartTotal={cartTotal}
-        activeOrderCount={activeOrderCount}
-        onOpenCart={() => setCartOpen(true)}
-        onOpenCustomerAuth={() => openCustomerAuth(null)}
-        onSignOut={() => void handleSignOut()}
-      />
+      <div className={billOrder ? 'no-print flex flex-col flex-1' : 'flex flex-col flex-1'}>
+        <TopBar
+          view={view}
+          authUser={authUser}
+          onNavigate={handleNavigate}
+          cartCount={cartCount}
+          cartTotal={cartTotal}
+          activeOrderCount={activeOrderCount}
+          onOpenCart={() => setCartOpen(true)}
+          onOpenCustomerAuth={() => openCustomerAuth(null)}
+          onSignOut={() => void handleSignOut()}
+        />
 
-      <main className="flex-1">
+        <main className="flex-1">
         {view === 'storefront' && (
           <>
             <StorefrontHero
@@ -462,6 +636,10 @@ export default function App() {
             onOpenCustomerAuth={() =>
               openCustomerAuth('Sign in with your customer account to view your orders.')
             }
+            onViewBill={(order) => {
+              setBillOrder(order);
+              setBillJustPlaced(false);
+            }}
           />
         )}
 
@@ -470,6 +648,9 @@ export default function App() {
             <AdminDashboard
               menu={state.menu}
               orders={state.orders}
+              recipes={recipes}
+              inventory={inventory}
+              culinaryPrep={culinaryPrep}
               reviews={reviews}
               settings={state.settings}
               adminUser={authUser}
@@ -485,8 +666,25 @@ export default function App() {
               onUpdateDish={handleUpdateDish}
               onDeleteDish={handleDeleteDish}
               onResetMenu={handleResetMenu}
+              onCreateRecipe={handleCreateRecipe}
+              onUpdateRecipe={handleUpdateRecipe}
+              onDeleteRecipe={handleDeleteRecipe}
+              onResetRecipes={handleResetRecipes}
+              onCreateInventoryItem={handleCreateInventoryItem}
+              onUpdateInventoryItem={handleUpdateInventoryItem}
+              onAdjustInventoryStock={handleAdjustInventoryStock}
+              onDeleteInventoryItem={handleDeleteInventoryItem}
+              onResetInventory={handleResetInventory}
+              onCreateCulinaryTask={handleCreateCulinaryTask}
+              onUpdateCulinaryTask={handleUpdateCulinaryTask}
+              onDeleteCulinaryTask={handleDeleteCulinaryTask}
+              onResetCulinary={handleResetCulinary}
               onDeleteReview={handleDeleteReview}
               onSaveSettings={handleSaveSettings}
+              onViewBill={(order) => {
+                setBillOrder(order);
+                setBillJustPlaced(false);
+              }}
             />
           ) : (
             <AdminLoginView
@@ -496,9 +694,21 @@ export default function App() {
               onBackToStorefront={() => handleNavigate('storefront', 'top')}
             />
           ))}
-      </main>
+        </main>
 
-      <SiteFooter settings={state.settings} onNavigate={handleNavigate} />
+        <SiteFooter settings={state.settings} onNavigate={handleNavigate} />
+      </div>
+
+      {/* Generated Order Bill Modal (Auto-opened after checkout or from View Bill) */}
+      <OrderBillModal
+        order={billOrder}
+        settings={state.settings}
+        justPlaced={billJustPlaced}
+        onClose={() => {
+          setBillOrder(null);
+          setBillJustPlaced(false);
+        }}
+      />
 
       {/* Customer Sign In / Create Account Modal (Customer-only) */}
       <CustomerAuthModal

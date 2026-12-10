@@ -50,7 +50,7 @@ export type OrderStatus =
   | 'Completed'
   | 'Cancelled';
 
-export type OrderType = 'Takeaway' | 'Dine-in';
+export type OrderType = 'Dine-in' | 'Delivery';
 
 export interface OrderLineItem {
   menuItemId: number;
@@ -68,6 +68,9 @@ export interface Order {
   orderType: OrderType;
   customer: string;
   phone: string;
+  customerEmail?: string;
+  deliveryAddress?: string;
+  deliveryCharge?: number;
   notes?: string;
   createdAt: string;
   timeLabel: string;
@@ -85,6 +88,7 @@ export interface StoreSettings {
   ownlyUrl: string;
   swiggyUrl: string;
   zomatoUrl: string;
+  deliveryCharge: number;
   priceDisclaimer: string;
 }
 
@@ -102,11 +106,86 @@ export interface Review {
   dateLabel: string;
 }
 
+export type RecipeCategory =
+  | DishCategory
+  | 'Base & Masala';
+
+export interface RecipeIngredient {
+  name: string;
+  qty: number;
+  unit: string;
+  costInr: number;
+}
+
+export interface Recipe {
+  id: string;
+  menuItemId?: number;
+  name: string;
+  category: RecipeCategory;
+  yieldQty: number;
+  yieldUnit: string;
+  prepMinutes: number;
+  cookMinutes: number;
+  ingredients: RecipeIngredient[];
+  steps: string[];
+  chefNotes?: string;
+  updatedAt: string;
+}
+
+export type InventoryCategory =
+  | 'Proteins & Meat'
+  | 'Grains & Flours'
+  | 'Dairy & Fats'
+  | 'Spices & Masalas'
+  | 'Produce & Herbs'
+  | 'Sauces & Oils'
+  | 'Packaging';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  currentStock: number;
+  unit: string;
+  reorderLevel: number;
+  unitCostInr: number;
+  supplier?: string;
+  updatedAt: string;
+}
+
+export type CulinaryStation =
+  | 'Tandoor'
+  | 'Biryani & Dum'
+  | 'Curry & Masala'
+  | 'Wok & Starters'
+  | 'Prep & Chutney';
+
+export type CulinaryShift = 'Morning Prep' | 'Lunch Service' | 'Dinner Service';
+
+export type CulinaryPrepStatus = 'Pending' | 'In Progress' | 'Ready';
+
+export interface CulinaryPrepTask {
+  id: string;
+  recipeId?: string;
+  title: string;
+  station: CulinaryStation;
+  shift: CulinaryShift;
+  batchQty: number;
+  batchUnit: string;
+  assignedChef?: string;
+  status: CulinaryPrepStatus;
+  notes?: string;
+  updatedAt: string;
+}
+
 export interface SadhanaState {
   menuVersion?: number;
   menu: MenuItem[];
   orders: Order[];
   reviews?: Review[];
+  recipes?: Recipe[];
+  inventory?: InventoryItem[];
+  culinaryPrep?: CulinaryPrepTask[];
   settings: StoreSettings;
 }
 

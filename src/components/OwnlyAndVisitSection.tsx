@@ -143,7 +143,8 @@ export function OwnlyAndVisitSection({ settings }: OwnlyAndVisitSectionProps) {
               </div>
             ) : (
               <p className="mt-7 text-sm text-white/80">
-                Delivery partner links can be configured anytime in Kitchen Admin → Store info.
+                External delivery partner links are currently paused. Please order directly
+                from our menu above or call the kitchen.
               </p>
             )}
           </div>
