@@ -42,6 +42,7 @@ import type {
   InventoryItemPayload,
   RecipePayload,
 } from '../lib/sadhanaApi.ts';
+import { AdminTeamPanel } from './AdminTeamPanel.tsx';
 import { CulinaryPanel } from './CulinaryPanel.tsx';
 import { DietaryMark } from './DietaryMark.tsx';
 import { DishImage } from './DishImage.tsx';
@@ -58,7 +59,8 @@ type AdminTab =
   | 'culinary'
   | 'sales'
   | 'reviews'
-  | 'settings';
+  | 'settings'
+  | 'admins';
 
 interface AdminDashboardProps {
   menu: MenuItem[];
@@ -372,11 +374,11 @@ export function AdminDashboard({
                   <span aria-hidden="true" className="mx-2 text-hairline-strong">
                     ·
                   </span>
-                  Operations overview
+                  {adminUser.adminTier === 'kitchen_admin' ? 'Kitchen Admin' : 'Super Admin'}
                   <span aria-hidden="true" className="mx-2 text-hairline-strong">
                     ·
                   </span>
-                  Signed in as {adminUser.email || adminUser.name}
+                  {adminUser.name} ({adminUser.email || 'Admin'})
                 </p>
               </div>
             </div>
@@ -568,6 +570,21 @@ export function AdminDashboard({
             >
               Store info
             </button>
+            {adminUser.adminTier !== 'kitchen_admin' && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'admins'}
+                onClick={() => setTab('admins')}
+                className={`px-3.5 py-2 min-h-[38px] rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  tab === 'admins'
+                    ? 'bg-crimson text-white shadow-xs'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Admins
+              </button>
+            )}
           </div>
 
           {tab === 'menu' && (
@@ -1364,6 +1381,11 @@ export function AdminDashboard({
               )}
             </div>
           </form>
+        )}
+
+        {/* TAB 8: SUPER ADMIN TEAM MANAGEMENT */}
+        {tab === 'admins' && adminUser.adminTier !== 'kitchen_admin' && (
+          <AdminTeamPanel />
         )}
       </div>
 

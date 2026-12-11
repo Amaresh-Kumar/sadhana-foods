@@ -18,7 +18,7 @@ export function AdminLoginView({
   onBackToStorefront,
 }: AdminLoginViewProps) {
   const [email, setEmail] = useState('');
-  const [name, setName] = useState('Kitchen Manager');
+  const [name, setName] = useState('Super Admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -49,7 +49,7 @@ export function AdminLoginView({
       try {
         const res = await setupAdminAccount({
           email: email.trim(),
-          name: name.trim() || 'Kitchen Manager',
+          name: name.trim() || 'Super Admin',
           password,
         });
         setPassword('');
@@ -105,12 +105,12 @@ export function AdminLoginView({
             />
             <div>
               <h1 className="font-display text-2xl font-semibold text-ink leading-tight">
-                {isSetup ? 'Set up admin access' : 'Kitchen admin sign in'}
+                {isSetup ? 'Set up Super Admin access' : 'Admin sign in'}
               </h1>
               <p className="text-xs text-ink-muted mt-0.5">
                 {isSetup
-                  ? 'First-run setup · Locks automatically after claiming'
-                  : 'Authorized restaurant managers only'}
+                  ? 'First-run owner setup · Locks automatically after claiming'
+                  : 'Super Admin & Kitchen Admin portal'}
               </p>
             </div>
           </div>
@@ -119,14 +119,14 @@ export function AdminLoginView({
             <div className="mt-5 p-3 rounded-lg bg-surface-muted border border-hairline text-xs text-ink-secondary leading-relaxed">
               You are currently signed in as customer{' '}
               <span className="font-semibold text-ink">{currentUser.name}</span>. Enter
-              manager credentials below to open the Kitchen Admin dashboard.
+              Super Admin or Kitchen Admin credentials below to open the dashboard.
             </div>
           )}
 
           {isSetup && (
             <div className="mt-5 p-3.5 rounded-lg bg-surface-muted border border-hairline text-xs text-ink-secondary leading-relaxed">
-              No admin password has been set yet. Choose your manager email and a strong
-              password below to lock and claim the Kitchen Admin portal.
+              No Super Admin password has been set yet. Choose the owner email and a
+              strong password below to claim full control and manage Kitchen Admin access.
             </div>
           )}
 
@@ -246,8 +246,8 @@ export function AdminLoginView({
                     ? 'Securing admin portal…'
                     : 'Verifying…'
                   : isSetup
-                    ? 'Claim admin account'
-                    : 'Sign in to Kitchen Admin'}
+                    ? 'Claim Super Admin account'
+                    : 'Sign in to Admin Dashboard'}
               </span>
             </button>
           </form>

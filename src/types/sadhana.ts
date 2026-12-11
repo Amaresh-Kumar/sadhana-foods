@@ -193,12 +193,32 @@ export type AppView = 'storefront' | 'orders' | 'admin';
 
 export type UserRole = 'customer' | 'admin';
 
+export type AdminTier = 'super_admin' | 'kitchen_admin';
+
 export interface AuthUser {
   id: string;
   role: UserRole;
+  adminTier?: AdminTier;
   name: string;
   phone?: string;
   email?: string;
+}
+
+export interface KitchenAdminAccount {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: string;
+}
+
+export interface AdminDirectory {
+  superAdmin: {
+    name: string;
+    email: string;
+    createdAt?: string;
+    managedByEnv: boolean;
+  };
+  kitchenAdmins: KitchenAdminAccount[];
 }
 
 export interface AuthStatus {

@@ -21,6 +21,8 @@ import {
   RECIPE_CATEGORIES,
 } from './src/data/defaultSadhana.ts';
 import type {
+  AdminDirectory,
+  AdminTier,
   AuthUser,
   CulinaryPrepTask,
   InventoryItem,
@@ -70,6 +72,14 @@ interface StoredAdminRecord {
   createdAt: string;
 }
 
+interface StoredKitchenAdminRecord {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
 interface StoredCustomerRecord {
   id: string;
   name: string;
@@ -81,12 +91,14 @@ interface StoredCustomerRecord {
 
 interface AuthStore {
   admin: StoredAdminRecord | null;
+  kitchenAdmins: StoredKitchenAdminRecord[];
   customers: StoredCustomerRecord[];
 }
 
 interface TokenClaims {
   sub: string;
   role: UserRole;
+  adminTier?: AdminTier;
   name: string;
 }
 
@@ -165,16 +177,17 @@ function getEnvAdminEmail(): string {
 function readAuthStore(): AuthStore {
   try {
     if (!fs.existsSync(AUTH_FILE)) {
-      return { admin: null, customers: [] };
+      return { admin: null, kitchenAdmins: [], customers: [] };
     }
     const raw = fs.readFileSync(AUTH_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<AuthStore>;
     return {
       admin: parsed.admin && typeof parsed.admin === 'object' ? parsed.admin : null,
+      kitchenAdmins: Array.isArray(parsed.kitchenAdmins) ? parsed.kitchenAdmins : [],
       customers: Array.isArray(parsed.customers) ? parsed.customers : [],
     };
   } catch {
-    return { admin: null, customers: [] };
+    return { admin: null, kitchenAdmins: [], customers: [] };
   }
 }
 
@@ -189,10 +202,30 @@ function isAdminConfigured(store: AuthStore): boolean {
   return Boolean(getEnvAdminPasscode() || store.admin);
 }
 
+function buildAdminDirectory(store: AuthStore): AdminDirectory {
+  const envEmail = getEnvAdminEmail();
+  const managedByEnv = Boolean(getEnvAdminPasscode());
+  return {
+    superAdmin: {
+      name: store.admin?.name || 'Super Admin',
+      email: envEmail || store.admin?.email || 'Configured via environment',
+      createdAt: store.admin?.createdAt,
+      managedByEnv,
+    },
+    kitchenAdmins: store.kitchenAdmins.map((ka) => ({
+      id: ka.id,
+      name: ka.name,
+      email: ka.email,
+      createdAt: ka.createdAt,
+    })),
+  };
+}
+
 function signAuthToken(user: AuthUser): string {
   const claims: TokenClaims = {
     sub: user.id,
     role: user.role,
+    adminTier: user.adminTier,
     name: user.name,
   };
   return jwt.sign(claims, TOKEN_SECRET, {
@@ -218,12 +251,25 @@ function extractBearerUser(req: Request): AuthUser | null {
 
     const store = readAuthStore();
     if (decoded.role === 'admin') {
+      if (decoded.adminTier === 'kitchen_admin' || decoded.sub !== 'admin') {
+        const kitchenAdmin = store.kitchenAdmins.find((ka) => ka.id === decoded.sub);
+        if (!kitchenAdmin) return null;
+        return {
+          id: kitchenAdmin.id,
+          role: 'admin',
+          adminTier: 'kitchen_admin',
+          name: kitchenAdmin.name,
+          email: kitchenAdmin.email,
+        };
+      }
+
       if (!isAdminConfigured(store)) return null;
       const email = getEnvAdminEmail() || store.admin?.email || 'manager@sadhanafoods.local';
       return {
         id: 'admin',
         role: 'admin',
-        name: store.admin?.name || 'Kitchen Manager',
+        adminTier: 'super_admin',
+        name: store.admin?.name || 'Super Admin',
         email,
       };
     }
@@ -265,6 +311,20 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
   }
   if (user.role !== 'admin') {
     res.status(403).json({ error: 'Admin access is required for this action.' });
+    return;
+  }
+  req.authUser = user;
+  next();
+}
+
+function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const user = extractBearerUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Super Admin sign-in is required.' });
+    return;
+  }
+  if (user.role !== 'admin' || user.adminTier !== 'super_admin') {
+    res.status(403).json({ error: 'Only the Super Admin can manage admin accounts.' });
     return;
   }
   req.authUser = user;
@@ -350,6 +410,15 @@ const adminSetupSchema = z.object({
 const adminLoginSchema = z.object({
   email: z.string().trim().email('Enter a valid admin email address.').max(120),
   password: z.string().min(1, 'Enter your admin password.').max(128),
+});
+
+const createKitchenAdminSchema = z.object({
+  name: z.string().trim().min(2, 'Admin name must be at least 2 characters.').max(80).optional(),
+  email: z.string().trim().email('Enter a valid email address.').max(120),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password is too long.'),
 });
 
 const createOrderSchema = z.object({
@@ -1074,7 +1143,7 @@ async function startServer() {
     }
 
     const email = parsed.data.email.trim().toLowerCase();
-    const name = parsed.data.name?.trim() || 'Kitchen Manager';
+    const name = parsed.data.name?.trim() || 'Super Admin';
     store.admin = {
       email,
       name,
@@ -1086,6 +1155,7 @@ async function startServer() {
     const user: AuthUser = {
       id: 'admin',
       role: 'admin',
+      adminTier: 'super_admin',
       name,
       email,
     };
@@ -1114,9 +1184,9 @@ async function startServer() {
     const envPasscode = getEnvAdminPasscode();
     const envEmail = getEnvAdminEmail();
 
-    let authorized = false;
-    let adminName = store.admin?.name || 'Kitchen Manager';
-    let adminEmail = envEmail || store.admin?.email || submittedEmail;
+    let superAuthorized = false;
+    const superAdminName = store.admin?.name || 'Super Admin';
+    let superAdminEmail = envEmail || store.admin?.email || submittedEmail;
 
     if (envPasscode) {
       const passMatch = safeEquals(parsed.data.password, envPasscode);
@@ -1125,28 +1195,123 @@ async function startServer() {
         : store.admin
           ? safeEquals(submittedEmail, store.admin.email.toLowerCase())
           : true;
-      authorized = passMatch && emailMatch;
-      adminEmail = envEmail || store.admin?.email || submittedEmail;
+      superAuthorized = passMatch && emailMatch;
+      superAdminEmail = envEmail || store.admin?.email || submittedEmail;
     } else if (store.admin) {
       const emailMatch = safeEquals(submittedEmail, store.admin.email.toLowerCase());
       const passMatch = verifyPassword(parsed.data.password, store.admin.passwordHash);
-      authorized = emailMatch && passMatch;
-      adminEmail = store.admin.email;
+      superAuthorized = emailMatch && passMatch;
+      superAdminEmail = store.admin.email;
     }
 
-    if (!authorized) {
-      res.status(401).json({ error: 'Invalid admin email or password.' });
+    if (superAuthorized) {
+      const user: AuthUser = {
+        id: 'admin',
+        role: 'admin',
+        adminTier: 'super_admin',
+        name: superAdminName,
+        email: superAdminEmail,
+      };
+      const token = signAuthToken(user);
+      res.json({ token, user });
       return;
     }
 
-    const user: AuthUser = {
-      id: 'admin',
-      role: 'admin',
-      name: adminName,
-      email: adminEmail,
+    const matchedKitchenAdmin = store.kitchenAdmins.find((ka) =>
+      safeEquals(submittedEmail, ka.email.toLowerCase()),
+    );
+    const kitchenPassValid = matchedKitchenAdmin
+      ? verifyPassword(parsed.data.password, matchedKitchenAdmin.passwordHash)
+      : verifyPassword(parsed.data.password, DUMMY_HASH) && false;
+
+    if (matchedKitchenAdmin && kitchenPassValid) {
+      const user: AuthUser = {
+        id: matchedKitchenAdmin.id,
+        role: 'admin',
+        adminTier: 'kitchen_admin',
+        name: matchedKitchenAdmin.name,
+        email: matchedKitchenAdmin.email,
+      };
+      const token = signAuthToken(user);
+      res.json({ token, user });
+      return;
+    }
+
+    res.status(401).json({ error: 'Invalid admin email or password.' });
+  });
+
+  // Super-Admin-only account management endpoints (Kitchen Admin creation & removal)
+  app.get('/api/admin/admins', requireSuperAdmin, (_req: AuthedRequest, res) => {
+    const store = readAuthStore();
+    res.json(buildAdminDirectory(store));
+  });
+
+  app.post('/api/admin/admins', requireSuperAdmin, (req: AuthedRequest, res) => {
+    const parsed = createKitchenAdminSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid Kitchen Admin details.',
+      });
+      return;
+    }
+
+    const email = parsed.data.email.trim().toLowerCase();
+    const name = parsed.data.name?.trim() || 'Kitchen Admin';
+    const store = readAuthStore();
+    const superEmail = (getEnvAdminEmail() || store.admin?.email || '').toLowerCase();
+
+    if (superEmail && safeEquals(email, superEmail)) {
+      res.status(409).json({
+        error: 'This email is already assigned to the Super Admin account.',
+      });
+      return;
+    }
+
+    if (store.kitchenAdmins.some((ka) => safeEquals(email, ka.email.toLowerCase()))) {
+      res.status(409).json({
+        error: 'A Kitchen Admin with this email already exists.',
+      });
+      return;
+    }
+
+    const created: StoredKitchenAdminRecord = {
+      id: `ka_${crypto.randomUUID()}`,
+      name,
+      email,
+      passwordHash: hashPassword(parsed.data.password),
+      createdAt: new Date().toISOString(),
     };
-    const token = signAuthToken(user);
-    res.json({ token, user });
+    store.kitchenAdmins = [...store.kitchenAdmins, created];
+    writeAuthStore(store);
+
+    res.status(201).json({
+      kitchenAdmin: {
+        id: created.id,
+        name: created.name,
+        email: created.email,
+        createdAt: created.createdAt,
+      },
+      directory: buildAdminDirectory(store),
+    });
+  });
+
+  app.delete('/api/admin/admins/:id', requireSuperAdmin, (req: AuthedRequest, res) => {
+    const targetId = req.params.id;
+    if (targetId === 'admin') {
+      res.status(403).json({ error: 'The Super Admin account cannot be removed.' });
+      return;
+    }
+
+    const store = readAuthStore();
+    const nextKitchenAdmins = store.kitchenAdmins.filter((ka) => ka.id !== targetId);
+    if (nextKitchenAdmins.length === store.kitchenAdmins.length) {
+      res.status(404).json({ error: 'Kitchen Admin account not found.' });
+      return;
+    }
+
+    store.kitchenAdmins = nextKitchenAdmins;
+    writeAuthStore(store);
+    res.json({ directory: buildAdminDirectory(store) });
   });
 
   // State & Storefront routes

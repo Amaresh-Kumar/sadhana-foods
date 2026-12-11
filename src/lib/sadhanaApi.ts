@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS, INITIAL_MENU, INITIAL_REVIEWS } from '../data/defaultSadhana.ts';
 import type {
+  AdminDirectory,
   AuthStatus,
   AuthUser,
   CulinaryPrepStatus,
@@ -8,6 +9,7 @@ import type {
   CulinaryStation,
   InventoryCategory,
   InventoryItem,
+  KitchenAdminAccount,
   MenuItem,
   Order,
   OrderStatus,
@@ -548,4 +550,34 @@ export async function scanItemsFromImage(payload: {
     body: JSON.stringify(payload),
   });
   return parseJson<ScanMenuResponse | ScanInventoryResponse>(res);
+}
+
+export async function fetchAdminDirectory(): Promise<AdminDirectory> {
+  const res = await fetch('/api/admin/admins', {
+    headers: withAuthHeaders({ Accept: 'application/json' }),
+  });
+  return parseJson<AdminDirectory>(res);
+}
+
+export async function createKitchenAdmin(payload: {
+  name?: string;
+  email: string;
+  password: string;
+}): Promise<{ kitchenAdmin: KitchenAdminAccount; directory: AdminDirectory }> {
+  const res = await fetch('/api/admin/admins', {
+    method: 'POST',
+    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ kitchenAdmin: KitchenAdminAccount; directory: AdminDirectory }>(res);
+}
+
+export async function deleteKitchenAdmin(
+  id: string,
+): Promise<{ directory: AdminDirectory }> {
+  const res = await fetch(`/api/admin/admins/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: withAuthHeaders(),
+  });
+  return parseJson<{ directory: AdminDirectory }>(res);
 }
