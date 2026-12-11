@@ -118,6 +118,19 @@ This repository includes a `render.yaml` Blueprint ready for Render:
 4. Set `ADMIN_EMAIL` and `ADMIN_PASSCODE` in Render Environment Variables (or leave them unset to configure the admin account on first visit to `/admin`).
 5. Click **Deploy** — Render automatically provisions `PORT` and `SESSION_SECRET`. *(Note: On Render's free tier, local `.data/` JSON state resets on service restarts; attach a Render Persistent Disk mounted at `/opt/render/project/src/.data` if you want persistent disk storage across deploys.)*
 
+Live Render deployment: `https://sadhana-foods-web.onrender.com`
+
+### 6. Android Mobile App (Capacitor APK)
+Sadhana Foods (Doddathoguru, Electronic City Phase 1, Bengaluru) is also packaged as an Android mobile app (`com.sadhanafoods.app`) using Capacitor (`capacitor.config.ts`, `android/`):
+- **GitHub Actions APK Build**: Every push to `main` runs `.github/workflows/build-apk.yml` and uploads the `sadhana-foods-debug-apk` artifact (`app-debug.apk`) pre-configured with `VITE_API_URL=https://sadhana-foods-web.onrender.com`.
+- **Build Locally**:
+  ```bash
+  VITE_API_URL=https://sadhana-foods-web.onrender.com npm run build
+  npx cap sync android
+  cd android && ./gradlew assembleDebug
+  ```
+  The generated APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
 ---
 
 ## API Overview
