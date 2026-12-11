@@ -6,14 +6,18 @@ import type { AuthUser } from '../types/sadhana.ts';
 
 interface AdminLoginViewProps {
   adminConfigured: boolean;
+  portalMode?: 'super' | 'kitchen';
   currentUser: AuthUser | null;
+  onSwitchPortal?: (mode: 'super' | 'kitchen') => void;
   onAuthenticated: (user: AuthUser) => void;
   onBackToStorefront: () => void;
 }
 
 export function AdminLoginView({
   adminConfigured,
+  portalMode = 'super',
   currentUser,
+  onSwitchPortal,
   onAuthenticated,
   onBackToStorefront,
 }: AdminLoginViewProps) {
@@ -26,6 +30,7 @@ export function AdminLoginView({
   const [error, setError] = useState<string | null>(null);
 
   const isSetup = !adminConfigured;
+  const isKitchenPortal = portalMode === 'kitchen';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,12 +110,18 @@ export function AdminLoginView({
             />
             <div>
               <h1 className="font-display text-2xl font-semibold text-ink leading-tight">
-                {isSetup ? 'Set up Super Admin access' : 'Admin sign in'}
+                {isSetup
+                  ? 'Set up Super Admin access'
+                  : isKitchenPortal
+                    ? 'Kitchen Admin sign in'
+                    : 'Super Admin sign in'}
               </h1>
               <p className="text-xs text-ink-muted mt-0.5">
                 {isSetup
                   ? 'First-run owner setup · Locks automatically after claiming'
-                  : 'Super Admin & Kitchen Admin portal'}
+                  : isKitchenPortal
+                    ? 'Kitchen operations portal · /kitchen-admin'
+                    : 'Owner & full system portal · /admin'}
               </p>
             </div>
           </div>
@@ -118,8 +129,9 @@ export function AdminLoginView({
           {currentUser && currentUser.role === 'customer' && (
             <div className="mt-5 p-3 rounded-lg bg-surface-muted border border-hairline text-xs text-ink-secondary leading-relaxed">
               You are currently signed in as customer{' '}
-              <span className="font-semibold text-ink">{currentUser.name}</span>. Enter
-              Super Admin or Kitchen Admin credentials below to open the dashboard.
+              <span className="font-semibold text-ink">{currentUser.name}</span>. Enter{' '}
+              {isKitchenPortal ? 'Kitchen Admin' : 'Super Admin or Kitchen Admin'}{' '}
+              credentials below to open the dashboard.
             </div>
           )}
 
@@ -247,10 +259,34 @@ export function AdminLoginView({
                     : 'Verifying…'
                   : isSetup
                     ? 'Claim Super Admin account'
-                    : 'Sign in to Admin Dashboard'}
+                    : isKitchenPortal
+                      ? 'Sign in to Kitchen Admin'
+                      : 'Sign in to Admin Dashboard'}
               </span>
             </button>
           </form>
+
+          {!isSetup && onSwitchPortal && (
+            <div className="mt-5 pt-4 border-t border-hairline text-center text-xs text-ink-muted">
+              {isKitchenPortal ? (
+                <button
+                  type="button"
+                  onClick={() => onSwitchPortal('super')}
+                  className="font-medium text-ink-secondary hover:text-crimson underline underline-offset-2 transition-colors"
+                >
+                  Super Admin owner? Sign in at /admin
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSwitchPortal('kitchen')}
+                  className="font-medium text-ink-secondary hover:text-crimson underline underline-offset-2 transition-colors"
+                >
+                  Kitchen Admin? Open /kitchen-admin
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </section>

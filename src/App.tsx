@@ -67,10 +67,25 @@ import type {
   StoreSettings,
 } from './types/sadhana.ts';
 
+function isKitchenAdminLocation(): boolean {
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  return (
+    path === '/kitchen-admin' ||
+    path.startsWith('/kitchen-admin/') ||
+    hash.includes('kitchen-admin')
+  );
+}
+
 function getInitialViewFromLocation(): AppView {
   const path = window.location.pathname.toLowerCase();
   const hash = window.location.hash.toLowerCase();
-  if (path === '/admin' || path.startsWith('/admin/') || hash.includes('admin')) {
+  if (
+    isKitchenAdminLocation() ||
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    hash.includes('admin')
+  ) {
     return 'admin';
   }
   if (path === '/orders' || hash === '#orders') {
@@ -83,6 +98,9 @@ export default function App() {
   const [state, setState] = useState<SadhanaState>(() => loadCachedState());
   const [cart, setCart] = useState<Record<number, number>>(() => loadCachedCart());
   const [view, setView] = useState<AppView>(() => getInitialViewFromLocation());
+  const [adminPortalMode, setAdminPortalMode] = useState<'super' | 'kitchen'>(() =>
+    isKitchenAdminLocation() ? 'kitchen' : 'super',
+  );
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [adminConfigured, setAdminConfigured] = useState<boolean>(true);
   const [customerAuthOpen, setCustomerAuthOpen] = useState(false);
@@ -138,10 +156,11 @@ export default function App() {
     void syncState(true);
   }, [syncState]);
 
-  // Sync SPA view with browser URL (/admin, /orders, /)
+  // Sync SPA view with browser URL (/admin, /kitchen-admin, /orders, /)
   useEffect(() => {
     const syncFromUrl = () => {
       setView(getInitialViewFromLocation());
+      setAdminPortalMode(isKitchenAdminLocation() ? 'kitchen' : 'super');
     };
     window.addEventListener('popstate', syncFromUrl);
     window.addEventListener('hashchange', syncFromUrl);
@@ -160,20 +179,25 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [view, authUser, syncState]);
 
-  const handleNavigate = useCallback((nextView: AppView, sectionId?: string) => {
-    setView(nextView);
-    const targetUrl =
-      nextView === 'admin'
-        ? '/admin'
-        : nextView === 'orders'
-          ? '/orders'
-          : sectionId && sectionId !== 'top'
-            ? `/#${sectionId}`
-            : '/';
+  const handleNavigate = useCallback(
+    (nextView: AppView, sectionId?: string) => {
+      setView(nextView);
+      const adminPath =
+        authUser?.adminTier === 'kitchen_admin' || adminPortalMode === 'kitchen'
+          ? '/kitchen-admin'
+          : '/admin';
+      const targetUrl =
+        nextView === 'admin'
+          ? adminPath
+          : nextView === 'orders'
+            ? '/orders'
+            : sectionId && sectionId !== 'top'
+              ? `/#${sectionId}`
+              : '/';
 
-    if (window.location.pathname + window.location.hash !== targetUrl) {
-      window.history.pushState({}, '', targetUrl);
-    }
+      if (window.location.pathname + window.location.hash !== targetUrl) {
+        window.history.pushState({}, '', targetUrl);
+      }
 
     if (nextView === 'storefront' && sectionId) {
       window.setTimeout(() => {
@@ -186,7 +210,7 @@ export default function App() {
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, []);
+  }, [authUser?.adminTier, adminPortalMode]);
 
   const openCustomerAuth = useCallback((context: string | null = null) => {
     setCustomerAuthContext(context);
@@ -208,8 +232,18 @@ export default function App() {
     async (user: AuthUser) => {
       setAuthUser(user);
       setAdminConfigured(true);
+      const isKitchen = user.adminTier === 'kitchen_admin';
+      const expectedPath = isKitchen ? '/kitchen-admin' : '/admin';
+      setAdminPortalMode(isKitchen ? 'kitchen' : 'super');
+      if (window.location.pathname !== expectedPath) {
+        window.history.replaceState({}, '', expectedPath);
+      }
       await syncState(true);
-      showToast(`Kitchen Admin signed in (${user.name}).`);
+      showToast(
+        isKitchen
+          ? `Kitchen Admin signed in (${user.name}).`
+          : `Super Admin signed in (${user.name}).`,
+      );
     },
     [syncState, showToast],
   );
@@ -689,7 +723,15 @@ export default function App() {
           ) : (
             <AdminLoginView
               adminConfigured={adminConfigured}
+              portalMode={adminPortalMode}
               currentUser={authUser}
+              onSwitchPortal={(mode) => {
+                setAdminPortalMode(mode);
+                const nextPath = mode === 'kitchen' ? '/kitchen-admin' : '/admin';
+                if (window.location.pathname !== nextPath) {
+                  window.history.pushState({}, '', nextPath);
+                }
+              }}
               onAuthenticated={(user) => void handleAdminAuthenticated(user)}
               onBackToStorefront={() => handleNavigate('storefront', 'top')}
             />

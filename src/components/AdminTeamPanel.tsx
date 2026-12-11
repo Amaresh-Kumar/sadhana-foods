@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, EyeOff, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import {
   createKitchenAdmin,
   deleteKitchenAdmin,
@@ -32,6 +32,22 @@ export function AdminTeamPanel() {
 
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const kitchenAdminUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/kitchen-admin`
+      : '/kitchen-admin';
+
+  const handleCopyKitchenUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(kitchenAdminUrl);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
 
   const loadDirectory = useCallback(async () => {
     setLoading(true);
@@ -193,7 +209,7 @@ export function AdminTeamPanel() {
                   </p>
                   <p className="mt-1 text-xs text-ink-muted">
                     Use the form on the right to add a Kitchen Admin account so they can
-                    sign in at /admin and manage kitchen operations.
+                    sign in at /kitchen-admin and manage kitchen operations.
                   </p>
                 </div>
               ) : (
@@ -262,10 +278,32 @@ export function AdminTeamPanel() {
               Add Kitchen Admin
             </h2>
             <p className="mt-1 text-xs text-ink-muted">
-              Grant a manager login to manage orders, menu, recipes, inventory,
-              culinary prep, sales, and store settings. Only Super Admin can add or
-              remove admins.
+              Grant a manager login for the{' '}
+              <span className="font-mono text-ink">/kitchen-admin</span> portal to manage
+              orders, menu, recipes, inventory, culinary prep, sales, and store settings.
             </p>
+            <div className="mt-3 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-canvas border border-hairline">
+              <span className="text-xs font-mono text-ink-secondary truncate">
+                {kitchenAdminUrl}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyKitchenUrl()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-hairline-strong bg-surface text-xs font-semibold text-ink hover:border-crimson hover:text-crimson transition-colors whitespace-nowrap shrink-0"
+              >
+                {copiedUrl ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-forest" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy link</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <div>
