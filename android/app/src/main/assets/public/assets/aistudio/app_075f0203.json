@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "Sadhana Foods",
+    "slug": "sadhana-foods-manager",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {"package":"com.sadhanafoods.manager", "versionCode":1, "adaptiveIcon":{"backgroundColor":"#7B0712"}},
+    "plugins": ["expo"]
+  }
+}

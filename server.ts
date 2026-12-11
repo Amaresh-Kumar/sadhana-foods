@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
@@ -43,7 +44,9 @@ const TOKEN_SECRET =
   process.env.JWT_SECRET?.trim() ||
   crypto.randomBytes(32).toString('hex');
 
-const TOKEN_EXPIRY_SECONDS = 12 * 60 * 60; // 12 hours
+// Browsers cap persistent cookies at 400 days; auto-renewing on each visit keeps login active for life
+const COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
+const SESSION_COOKIE_NAME = 'sadhana_session';
 
 const IMAGE_KEYS = [
   'biryani',
@@ -102,7 +105,7 @@ interface TokenClaims {
   name: string;
 }
 
-type AuthedRequest = Request & { authUser?: AuthUser | null };
+type AuthedRequest = Request & { authUser?: AuthUser | null; authViaCookie?: boolean };
 
 // Lightweight in-memory rate limiter for authentication routes
 const AUTH_WINDOW_MS = 10 * 60 * 1000;
@@ -230,16 +233,93 @@ function signAuthToken(user: AuthUser): string {
   };
   return jwt.sign(claims, TOKEN_SECRET, {
     algorithm: 'HS256',
-    expiresIn: TOKEN_EXPIRY_SECONDS,
   });
 }
 
-function extractBearerUser(req: Request): AuthUser | null {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  const token = header.slice('Bearer '.length).trim();
-  if (!token) return null;
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  if (!header) return {};
+  const cookies: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const eqIndex = part.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = part.slice(0, eqIndex).trim();
+    const rawVal = part.slice(eqIndex + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
 
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = req
+    .get('x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  return Boolean(req.secure || forwardedProto === 'https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const secureAttrs = isHttpsRequest(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
+  const cookieValue =
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ` +
+    `Max-Age=${COOKIE_MAX_AGE_SECONDS}; Path=/; HttpOnly${secureAttrs}`;
+  res.append('Set-Cookie', cookieValue);
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const secureAttrs = isHttpsRequest(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
+  const cookieValue =
+    `${SESSION_COOKIE_NAME}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; ` +
+    `Path=/; HttpOnly${secureAttrs}`;
+  res.append('Set-Cookie', cookieValue);
+}
+
+function isSameRequestOrigin(req: Request, origin: string): boolean {
+  const rawHost = (req.get('x-forwarded-host') || req.get('host') || '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  if (!rawHost) return false;
+  const proto =
+    req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase() ||
+    (req.secure ? 'https' : 'http');
+  const normalized = origin.replace(/\/+$/, '').toLowerCase();
+  return normalized === `${proto}://${rawHost}` || normalized === `https://${rawHost}`;
+}
+
+function hasValidCookieCsrf(req: Request, allowedOrigins: Set<string>): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+
+  const originHeader = req.get('origin')?.trim();
+  if (originHeader) {
+    const normalizedOrigin = originHeader.replace(/\/+$/, '');
+    if (
+      !allowedOrigins.has(normalizedOrigin) &&
+      !isSameRequestOrigin(req, normalizedOrigin)
+    ) {
+      return false;
+    }
+  }
+
+  // Browser HTML form submissions and simple cross-site requests cannot attach custom headers
+  const requestedWith = req.get('x-requested-with')?.trim();
+  return Boolean(requestedWith);
+}
+
+function resolveUserFromToken(token: string): AuthUser | null {
   try {
     const decoded = jwt.verify(token, TOKEN_SECRET, {
       algorithms: ['HS256'],
@@ -288,47 +368,93 @@ function extractBearerUser(req: Request): AuthUser | null {
   }
 }
 
+function extractSessionAuth(req: Request): { user: AuthUser | null; viaCookie: boolean } {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim();
+    return {
+      user: token ? resolveUserFromToken(token) : null,
+      viaCookie: false,
+    };
+  }
+
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim();
+  if (cookieToken) {
+    return {
+      user: resolveUserFromToken(cookieToken),
+      viaCookie: true,
+    };
+  }
+
+  return { user: null, viaCookie: false };
+}
+
 function resolveOptionalAuth(req: AuthedRequest, _res: Response, next: NextFunction): void {
-  req.authUser = extractBearerUser(req);
+  const { user, viaCookie } = extractSessionAuth(req);
+  req.authUser = user;
+  req.authViaCookie = viaCookie;
   next();
 }
 
-function requireCustomerOrAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const user = extractBearerUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in to continue.' });
-    return;
-  }
-  req.authUser = user;
-  next();
-}
+function createAuthGuards(allowedOrigins: Set<string>) {
+  const verifyCsrfIfCookie = (req: AuthedRequest, res: Response, viaCookie: boolean): boolean => {
+    if (viaCookie && !hasValidCookieCsrf(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Invalid session request header or origin.' });
+      return false;
+    }
+    return true;
+  };
 
-function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const user = extractBearerUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Admin sign-in is required.' });
-    return;
-  }
-  if (user.role !== 'admin') {
-    res.status(403).json({ error: 'Admin access is required for this action.' });
-    return;
-  }
-  req.authUser = user;
-  next();
-}
+  const requireCustomerOrAdmin = (
+    req: AuthedRequest,
+    res: Response,
+    next: NextFunction,
+  ): void => {
+    const { user, viaCookie } = extractSessionAuth(req);
+    if (!user) {
+      res.status(401).json({ error: 'Please sign in to continue.' });
+      return;
+    }
+    if (!verifyCsrfIfCookie(req, res, viaCookie)) return;
+    req.authUser = user;
+    req.authViaCookie = viaCookie;
+    next();
+  };
 
-function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const user = extractBearerUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Super Admin sign-in is required.' });
-    return;
-  }
-  if (user.role !== 'admin' || user.adminTier !== 'super_admin') {
-    res.status(403).json({ error: 'Only the Super Admin can manage admin accounts.' });
-    return;
-  }
-  req.authUser = user;
-  next();
+  const requireAdmin = (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const { user, viaCookie } = extractSessionAuth(req);
+    if (!user) {
+      res.status(401).json({ error: 'Admin sign-in is required.' });
+      return;
+    }
+    if (!verifyCsrfIfCookie(req, res, viaCookie)) return;
+    if (user.role !== 'admin') {
+      res.status(403).json({ error: 'Admin access is required for this action.' });
+      return;
+    }
+    req.authUser = user;
+    req.authViaCookie = viaCookie;
+    next();
+  };
+
+  const requireSuperAdmin = (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const { user, viaCookie } = extractSessionAuth(req);
+    if (!user) {
+      res.status(401).json({ error: 'Super Admin sign-in is required.' });
+      return;
+    }
+    if (!verifyCsrfIfCookie(req, res, viaCookie)) return;
+    if (user.role !== 'admin' || user.adminTier !== 'super_admin') {
+      res.status(403).json({ error: 'Only the Super Admin can manage admin accounts.' });
+      return;
+    }
+    req.authUser = user;
+    req.authViaCookie = viaCookie;
+    next();
+  };
+
+  return { requireCustomerOrAdmin, requireAdmin, requireSuperAdmin };
 }
 
 function sanitizePublicReviews(reviews: Review[] | undefined): Review[] {
@@ -704,6 +830,45 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
+  const allowedOrigins = new Set<string>([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  if (process.env.APP_URL?.trim()) {
+    allowedOrigins.add(process.env.APP_URL.trim().replace(/\/+$/, ''));
+  }
+  if (process.env.CORS_ORIGIN?.trim()) {
+    for (const origin of process.env.CORS_ORIGIN.split(',')) {
+      const cleaned = origin.trim().replace(/\/+$/, '');
+      if (cleaned && cleaned !== '*') {
+        allowedOrigins.add(cleaned);
+      }
+    }
+  }
+
+  const { requireCustomerOrAdmin, requireAdmin, requireSuperAdmin } =
+    createAuthGuards(allowedOrigins);
+
+  app.use(
+    cors((req, callback) => {
+      const originHeader = req.get('origin');
+      const isAllowedOrigin =
+        !originHeader ||
+        allowedOrigins.has(originHeader.replace(/\/+$/, '')) ||
+        isSameRequestOrigin(req, originHeader);
+      callback(null, {
+        origin: isAllowedOrigin ? originHeader || true : false,
+        credentials: true,
+        methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+        maxAge: 86400,
+      });
+    }),
+  );
+
   // Image scanning route accepts larger base64 image payloads before general 1MB JSON parser
   app.post(
     '/api/admin/scan-items',
@@ -1034,6 +1199,9 @@ async function startServer() {
   // Authentication endpoints (never expose stored credentials or hashes)
   app.get('/api/auth/status', resolveOptionalAuth, (req: AuthedRequest, res) => {
     const store = readAuthStore();
+    if (req.authUser && req.authViaCookie) {
+      setSessionCookie(req, res, signAuthToken(req.authUser));
+    }
     res.json({
       authenticated: Boolean(req.authUser),
       user: req.authUser ?? null,
@@ -1082,8 +1250,69 @@ async function startServer() {
       email: record.email,
     };
     const token = signAuthToken(user);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user });
   });
+
+  function authenticateAdminCredentials(
+    store: AuthStore,
+    submittedEmailRaw: string,
+    password: string,
+  ): AuthUser | null {
+    if (!isAdminConfigured(store)) return null;
+    const submittedEmail = submittedEmailRaw.trim().toLowerCase();
+    const envPasscode = getEnvAdminPasscode();
+    const envEmail = getEnvAdminEmail();
+
+    let superAuthorized = false;
+    const superAdminName = store.admin?.name || 'Super Admin';
+    let superAdminEmail = envEmail || store.admin?.email || submittedEmail;
+
+    if (envPasscode) {
+      const passMatch = safeEquals(password, envPasscode);
+      const emailMatch = envEmail
+        ? safeEquals(submittedEmail, envEmail)
+        : store.admin
+          ? safeEquals(submittedEmail, store.admin.email.toLowerCase())
+          : true;
+      superAuthorized = passMatch && emailMatch;
+      superAdminEmail = envEmail || store.admin?.email || submittedEmail;
+    } else if (store.admin) {
+      const emailMatch = safeEquals(submittedEmail, store.admin.email.toLowerCase());
+      const passMatch = verifyPassword(password, store.admin.passwordHash);
+      superAuthorized = emailMatch && passMatch;
+      superAdminEmail = store.admin.email;
+    }
+
+    if (superAuthorized) {
+      return {
+        id: 'admin',
+        role: 'admin',
+        adminTier: 'super_admin',
+        name: superAdminName,
+        email: superAdminEmail,
+      };
+    }
+
+    const matchedKitchenAdmin = store.kitchenAdmins.find((ka) =>
+      safeEquals(submittedEmail, ka.email.toLowerCase()),
+    );
+    const kitchenPassValid = matchedKitchenAdmin
+      ? verifyPassword(password, matchedKitchenAdmin.passwordHash)
+      : verifyPassword(password, DUMMY_HASH) && false;
+
+    if (matchedKitchenAdmin && kitchenPassValid) {
+      return {
+        id: matchedKitchenAdmin.id,
+        role: 'admin',
+        adminTier: 'kitchen_admin',
+        name: matchedKitchenAdmin.name,
+        email: matchedKitchenAdmin.email,
+      };
+    }
+
+    return null;
+  }
 
   app.post('/api/auth/customer/login', checkAuthRateLimit, (req, res) => {
     const parsed = customerLoginSchema.safeParse(req.body);
@@ -1109,20 +1338,35 @@ async function startServer() {
       ? verifyPassword(parsed.data.password, customer.passwordHash)
       : verifyPassword(parsed.data.password, DUMMY_HASH) && false;
 
-    if (!customer || !passwordValid) {
-      res.status(401).json({ error: 'Invalid mobile number/email or password.' });
+    if (customer && passwordValid) {
+      const user: AuthUser = {
+        id: customer.id,
+        role: 'customer',
+        name: customer.name,
+        phone: customer.phone,
+        email: customer.email,
+      };
+      const token = signAuthToken(user);
+      setSessionCookie(req, res, token);
+      res.json({ token, user });
       return;
     }
 
-    const user: AuthUser = {
-      id: customer.id,
-      role: 'customer',
-      name: customer.name,
-      phone: customer.phone,
-      email: customer.email,
-    };
-    const token = signAuthToken(user);
-    res.json({ token, user });
+    if (!customer && idLower.includes('@')) {
+      const adminUser = authenticateAdminCredentials(
+        store,
+        idLower,
+        parsed.data.password,
+      );
+      if (adminUser) {
+        const token = signAuthToken(adminUser);
+        setSessionCookie(req, res, token);
+        res.json({ token, user: adminUser });
+        return;
+      }
+    }
+
+    res.status(401).json({ error: 'Invalid mobile number/email or password.' });
   });
 
   app.post('/api/auth/admin/setup', checkAuthRateLimit, (req, res) => {
@@ -1160,6 +1404,7 @@ async function startServer() {
       email,
     };
     const token = signAuthToken(user);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user });
   });
 
@@ -1180,64 +1425,29 @@ async function startServer() {
       return;
     }
 
-    const submittedEmail = parsed.data.email.trim().toLowerCase();
-    const envPasscode = getEnvAdminPasscode();
-    const envEmail = getEnvAdminEmail();
-
-    let superAuthorized = false;
-    const superAdminName = store.admin?.name || 'Super Admin';
-    let superAdminEmail = envEmail || store.admin?.email || submittedEmail;
-
-    if (envPasscode) {
-      const passMatch = safeEquals(parsed.data.password, envPasscode);
-      const emailMatch = envEmail
-        ? safeEquals(submittedEmail, envEmail)
-        : store.admin
-          ? safeEquals(submittedEmail, store.admin.email.toLowerCase())
-          : true;
-      superAuthorized = passMatch && emailMatch;
-      superAdminEmail = envEmail || store.admin?.email || submittedEmail;
-    } else if (store.admin) {
-      const emailMatch = safeEquals(submittedEmail, store.admin.email.toLowerCase());
-      const passMatch = verifyPassword(parsed.data.password, store.admin.passwordHash);
-      superAuthorized = emailMatch && passMatch;
-      superAdminEmail = store.admin.email;
-    }
-
-    if (superAuthorized) {
-      const user: AuthUser = {
-        id: 'admin',
-        role: 'admin',
-        adminTier: 'super_admin',
-        name: superAdminName,
-        email: superAdminEmail,
-      };
-      const token = signAuthToken(user);
-      res.json({ token, user });
-      return;
-    }
-
-    const matchedKitchenAdmin = store.kitchenAdmins.find((ka) =>
-      safeEquals(submittedEmail, ka.email.toLowerCase()),
+    const adminUser = authenticateAdminCredentials(
+      store,
+      parsed.data.email,
+      parsed.data.password,
     );
-    const kitchenPassValid = matchedKitchenAdmin
-      ? verifyPassword(parsed.data.password, matchedKitchenAdmin.passwordHash)
-      : verifyPassword(parsed.data.password, DUMMY_HASH) && false;
-
-    if (matchedKitchenAdmin && kitchenPassValid) {
-      const user: AuthUser = {
-        id: matchedKitchenAdmin.id,
-        role: 'admin',
-        adminTier: 'kitchen_admin',
-        name: matchedKitchenAdmin.name,
-        email: matchedKitchenAdmin.email,
-      };
-      const token = signAuthToken(user);
-      res.json({ token, user });
+    if (!adminUser) {
+      res.status(401).json({ error: 'Invalid admin email or password.' });
       return;
     }
 
-    res.status(401).json({ error: 'Invalid admin email or password.' });
+    const token = signAuthToken(adminUser);
+    setSessionCookie(req, res, token);
+    res.json({ token, user: adminUser });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const cookies = parseCookies(req);
+    if (cookies[SESSION_COOKIE_NAME] && !hasValidCookieCsrf(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Invalid session request header or origin.' });
+      return;
+    }
+    clearSessionCookie(req, res);
+    res.json({ success: true });
   });
 
   // Super-Admin-only account management endpoints (Kitchen Admin creation & removal)
@@ -1928,6 +2138,23 @@ async function startServer() {
     res.json({ state: scopeStateForUser(state, req.authUser) });
   });
 
+  app.get('/sadhana-foods.apk', (_req, res) => {
+    const apkPath = path.resolve(
+      process.cwd(),
+      'android/app/build/outputs/apk/debug/app-debug.apk',
+    );
+    if (!fs.existsSync(apkPath)) {
+      res.status(404).json({ error: 'Android APK has not been built yet.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="sadhana-foods.apk"',
+    );
+    res.sendFile(apkPath);
+  });
+
   const isProd =
     process.env.NODE_ENV === 'production' &&
     fs.existsSync(path.resolve(process.cwd(), 'dist/index.html'));
@@ -1936,8 +2163,25 @@ async function startServer() {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), 'vite.config.ts'),
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed?.code) {
+          next();
+          return;
+        }
+        const safeClientCode = transformed.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR disabled: WebSocket connect skipped */',
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.send(safeClientCode);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else {

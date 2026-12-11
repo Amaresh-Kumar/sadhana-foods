@@ -1,7 +1,13 @@
 import { useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Globe, Lock, ShieldCheck } from 'lucide-react';
 import { BRAND_LOGO_URL } from '../data/defaultSadhana.ts';
-import { loginAdminAccount, setupAdminAccount } from '../lib/sadhanaApi.ts';
+import {
+  getApiBaseUrl,
+  isNativeMobileShell,
+  loginAdminAccount,
+  setMobileServerUrl,
+  setupAdminAccount,
+} from '../lib/sadhanaApi.ts';
 import type { AuthUser } from '../types/sadhana.ts';
 
 interface AdminLoginViewProps {
@@ -28,9 +34,31 @@ export function AdminLoginView({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const showNativeServerConfig =
+    isNativeMobileShell() && !(import.meta.env.VITE_API_URL || '').trim();
+  const [serverUrlDraft, setServerUrlDraft] = useState(() => getApiBaseUrl());
+  const [serverConfigOpen, setServerConfigOpen] = useState(() =>
+    showNativeServerConfig && !getApiBaseUrl(),
+  );
+  const [serverSavedNote, setServerSavedNote] = useState<string | null>(null);
 
   const isSetup = !adminConfigured;
   const isKitchenPortal = portalMode === 'kitchen';
+
+  const handleSaveServerUrl = () => {
+    setError(null);
+    setServerSavedNote(null);
+    try {
+      const saved = setMobileServerUrl(serverUrlDraft);
+      setServerUrlDraft(saved || '');
+      setServerSavedNote(
+        saved ? `Connected to ${saved}` : 'Cleared custom backend URL.',
+      );
+      if (saved) setServerConfigOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid backend URL.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,6 +167,91 @@ export function AdminLoginView({
             <div className="mt-5 p-3.5 rounded-lg bg-surface-muted border border-hairline text-xs text-ink-secondary leading-relaxed">
               No Super Admin password has been set yet. Choose the owner email and a
               strong password below to claim full control and manage Kitchen Admin access.
+            </div>
+          )}
+
+          {!isSetup && onSwitchPortal && (
+            <div
+              role="tablist"
+              aria-label="Admin portal selector"
+              className="mt-5 grid grid-cols-2 gap-1 p-1 rounded-lg bg-surface-muted border border-hairline"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isKitchenPortal}
+                onClick={() => onSwitchPortal('kitchen')}
+                className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isKitchenPortal
+                    ? 'bg-crimson text-white shadow-xs'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Kitchen Admin
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isKitchenPortal}
+                onClick={() => onSwitchPortal('super')}
+                className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  !isKitchenPortal
+                    ? 'bg-crimson text-white shadow-xs'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Super Admin
+              </button>
+            </div>
+          )}
+
+          {showNativeServerConfig && (
+            <div className="mt-4 rounded-lg bg-surface-muted border border-hairline p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                  <Globe className="w-3.5 h-3.5 text-crimson" />
+                  <span>Backend server URL</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setServerConfigOpen((prev) => !prev)}
+                  className="font-semibold text-crimson hover:underline"
+                >
+                  {serverConfigOpen ? 'Hide' : getApiBaseUrl() ? 'Change' : 'Configure'}
+                </button>
+              </div>
+              {serverConfigOpen ? (
+                <div className="mt-2.5 space-y-2">
+                  <input
+                    type="url"
+                    value={serverUrlDraft}
+                    onChange={(e) => setServerUrlDraft(e.target.value)}
+                    placeholder="https://your-sadhana-backend.onrender.com"
+                    className="w-full h-10 px-3 rounded-md bg-canvas border border-hairline-strong font-mono text-xs text-ink"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-ink-muted">
+                      Saved locally on this phone
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSaveServerUrl}
+                      className="px-3 py-1.5 rounded-md bg-ink text-white text-xs font-semibold"
+                    >
+                      Save URL
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-1 font-mono text-[11px] text-ink-muted truncate">
+                  {getApiBaseUrl() || 'No server URL saved yet'}
+                </p>
+              )}
+              {serverSavedNote && (
+                <p className="mt-1.5 text-[11px] font-medium text-forest">
+                  {serverSavedNote}
+                </p>
+              )}
             </div>
           )}
 

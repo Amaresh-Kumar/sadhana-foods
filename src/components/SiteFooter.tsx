@@ -1,12 +1,38 @@
+import { useRef } from 'react';
 import { BRAND_LOGO_URL, normalizePhoneForHref } from '../data/defaultSadhana.ts';
 import type { AppView, StoreSettings } from '../types/sadhana.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface SiteFooterProps {
   settings: StoreSettings;
   onNavigate: (view: AppView, sectionId?: string) => void;
+  onSecretAdminTrigger?: () => void;
 }
 
-export function SiteFooter({ settings, onNavigate }: SiteFooterProps) {
+export function SiteFooter({
+  settings,
+  onNavigate,
+  onSecretAdminTrigger,
+}: SiteFooterProps) {
+  const tapCountRef = useRef(0);
+  const tapTimerRef = useRef<number | null>(null);
+
+  const handleFooterLogoTap = () => {
+    if (!onSecretAdminTrigger) return;
+    tapCountRef.current += 1;
+    if (tapTimerRef.current) {
+      window.clearTimeout(tapTimerRef.current);
+    }
+    if (tapCountRef.current >= 5) {
+      tapCountRef.current = 0;
+      onSecretAdminTrigger();
+      return;
+    }
+    tapTimerRef.current = window.setTimeout(() => {
+      tapCountRef.current = 0;
+    }, 2200);
+  };
+
   return (
     <footer className="bg-surface border-t border-hairline no-print">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -16,6 +42,7 @@ export function SiteFooter({ settings, onNavigate }: SiteFooterProps) {
               src={BRAND_LOGO_URL}
               alt="Sadhana Foods — Crafted with care, served with love"
               referrerPolicy="no-referrer"
+              onClick={handleFooterLogoTap}
               className="w-20 h-20 rounded-xl bg-white border border-hairline object-contain p-1 shrink-0"
             />
             <div>
@@ -65,6 +92,7 @@ export function SiteFooter({ settings, onNavigate }: SiteFooterProps) {
             >
               My Orders
             </button>
+            <PWAInstallButton variant="footer" />
             {settings.ownlyUrl && (
               <a
                 href={settings.ownlyUrl}

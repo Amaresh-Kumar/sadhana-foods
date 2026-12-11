@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { LogOut, Menu, ShoppingBag, User, X } from 'lucide-react';
 import { BRAND_LOGO_URL, formatINR } from '../data/defaultSadhana.ts';
 import type { AppView, AuthUser } from '../types/sadhana.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface TopBarProps {
   view: AppView;
@@ -13,6 +14,7 @@ interface TopBarProps {
   onOpenCart: () => void;
   onOpenCustomerAuth: () => void;
   onSignOut: () => void;
+  onSecretAdminTrigger?: () => void;
 }
 
 export function TopBar({
@@ -25,12 +27,34 @@ export function TopBar({
   onOpenCart,
   onOpenCustomerAuth,
   onSignOut,
+  onSecretAdminTrigger,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const logoTapCountRef = useRef(0);
+  const logoTapTimerRef = useRef<number | null>(null);
 
   const handleLink = (nextView: AppView, sectionId?: string) => {
     setMobileMenuOpen(false);
     onNavigate(nextView, sectionId);
+  };
+
+  const handleBrandClick = () => {
+    if (onSecretAdminTrigger) {
+      logoTapCountRef.current += 1;
+      if (logoTapTimerRef.current) {
+        window.clearTimeout(logoTapTimerRef.current);
+      }
+      if (logoTapCountRef.current >= 5) {
+        logoTapCountRef.current = 0;
+        setMobileMenuOpen(false);
+        onSecretAdminTrigger();
+        return;
+      }
+      logoTapTimerRef.current = window.setTimeout(() => {
+        logoTapCountRef.current = 0;
+      }, 2200);
+    }
+    handleLink('storefront', 'top');
   };
 
   const firstName = authUser?.name?.split(' ')[0] || 'Account';
@@ -41,7 +65,7 @@ export function TopBar({
         {/* Zone 1: Official brand logo & wordmark */}
         <button
           type="button"
-          onClick={() => handleLink('storefront', 'top')}
+          onClick={handleBrandClick}
           className="inline-flex items-center gap-2.5 shrink-0 text-left hover:opacity-85 transition-opacity"
         >
           <img
@@ -106,13 +130,14 @@ export function TopBar({
                   : 'border-transparent hover:text-ink hover:border-hairline-strong'
               }`}
             >
-              Dashboard
+              {authUser.adminTier === 'kitchen_admin' ? 'Kitchen Admin' : 'Admin Dashboard'}
             </button>
           )}
         </nav>
 
         {/* Zone 3: Customer account & Order Bag */}
         <div className="flex items-center gap-2.5 shrink-0">
+          <PWAInstallButton variant="header" />
           {authUser ? (
             <div className="hidden sm:inline-flex items-center gap-1.5">
               <span className="text-xs font-medium text-ink-secondary px-1 whitespace-nowrap">
@@ -214,10 +239,16 @@ export function TopBar({
                   view === 'admin' ? 'bg-crimson-soft text-crimson' : 'text-ink hover:bg-surface-muted'
                 }`}
               >
-                Kitchen Dashboard
+                {authUser.adminTier === 'kitchen_admin'
+                  ? 'Kitchen Admin Dashboard'
+                  : 'Super Admin Dashboard'}
               </button>
             )}
-            <div className="pt-2 mt-1 border-t border-hairline">
+            <div className="pt-2 mt-1 border-t border-hairline space-y-1">
+              <PWAInstallButton
+                variant="menu"
+                onAfterTrigger={() => setMobileMenuOpen(false)}
+              />
               {authUser ? (
                 <button
                   type="button"
@@ -238,7 +269,7 @@ export function TopBar({
                   }}
                   className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold text-crimson hover:bg-crimson-soft transition-colors"
                 >
-                  Customer sign in / register
+                  Sign in / Register
                 </button>
               )}
             </div>

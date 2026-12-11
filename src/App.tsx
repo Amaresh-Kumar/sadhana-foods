@@ -9,6 +9,7 @@ import { MenuCatalogSection } from './components/MenuCatalogSection.tsx';
 import { OrderBillModal } from './components/OrderBillModal.tsx';
 import { OrdersView } from './components/OrdersView.tsx';
 import { OwnlyAndVisitSection } from './components/OwnlyAndVisitSection.tsx';
+import { OfflineIndicator } from './components/PWAInstallButton.tsx';
 import { ReviewsSection } from './components/ReviewsSection.tsx';
 import { SiteFooter } from './components/SiteFooter.tsx';
 import { StorefrontHero } from './components/StorefrontHero.tsx';
@@ -40,6 +41,7 @@ import {
   fetchServerState,
   loadCachedCart,
   loadCachedState,
+  logoutAccount,
   patchOrderStatus,
   resetDefaultCulinary,
   resetDefaultInventory,
@@ -70,21 +72,25 @@ import type {
 function isKitchenAdminLocation(): boolean {
   const path = window.location.pathname.toLowerCase();
   const hash = window.location.hash.toLowerCase();
+  const portal = new URLSearchParams(window.location.search).get('portal')?.toLowerCase();
   return (
     path === '/kitchen-admin' ||
     path.startsWith('/kitchen-admin/') ||
-    hash.includes('kitchen-admin')
+    hash.includes('kitchen-admin') ||
+    portal === 'kitchen-admin'
   );
 }
 
 function getInitialViewFromLocation(): AppView {
   const path = window.location.pathname.toLowerCase();
   const hash = window.location.hash.toLowerCase();
+  const portal = new URLSearchParams(window.location.search).get('portal')?.toLowerCase();
   if (
     isKitchenAdminLocation() ||
     path === '/admin' ||
     path.startsWith('/admin/') ||
-    hash.includes('admin')
+    hash.includes('admin') ||
+    portal === 'admin'
   ) {
     return 'admin';
   }
@@ -102,6 +108,7 @@ export default function App() {
     isKitchenAdminLocation() ? 'kitchen' : 'super',
   );
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [adminConfigured, setAdminConfigured] = useState<boolean>(true);
   const [customerAuthOpen, setCustomerAuthOpen] = useState(false);
   const [customerAuthContext, setCustomerAuthContext] = useState<string | null>(null);
@@ -143,11 +150,15 @@ export default function App() {
         setAuthUser(null);
       } else {
         setAuthUser(authStatus.user);
+        if (authStatus.user?.role === 'admin' && authStatus.user.adminTier === 'kitchen_admin') {
+          setAdminPortalMode('kitchen');
+        }
       }
       setState(serverState);
     } catch {
       // Retain cached public menu/settings if temporarily offline
     } finally {
+      setAuthChecking(false);
       if (!quiet) setRefreshing(false);
     }
   }, []);
@@ -217,11 +228,32 @@ export default function App() {
     setCustomerAuthOpen(true);
   }, []);
 
+  const handleOpenStaffPortal = useCallback(() => {
+    setAdminPortalMode((prev) => (authUser?.adminTier === 'kitchen_admin' ? 'kitchen' : prev));
+    handleNavigate('admin');
+  }, [authUser?.adminTier, handleNavigate]);
+
   const handleCustomerAuthenticated = useCallback(
     async (user: AuthUser) => {
       setAuthUser(user);
       setCustomerAuthOpen(false);
       setCustomerAuthContext(null);
+      if (user.role === 'admin') {
+        const isKitchen = user.adminTier === 'kitchen_admin';
+        const expectedPath = isKitchen ? '/kitchen-admin' : '/admin';
+        setAdminPortalMode(isKitchen ? 'kitchen' : 'super');
+        setView('admin');
+        if (window.location.pathname !== expectedPath) {
+          window.history.replaceState({}, '', expectedPath);
+        }
+        await syncState(true);
+        showToast(
+          isKitchen
+            ? `Kitchen Admin signed in (${user.name}).`
+            : `Super Admin signed in (${user.name}).`,
+        );
+        return;
+      }
       await syncState(true);
       showToast(`Signed in as ${user.name}.`);
     },
@@ -249,10 +281,10 @@ export default function App() {
   );
 
   const handleSignOut = useCallback(async () => {
-    setAuthToken(null);
     setAuthUser(null);
     setHighlightedOrderId(null);
     setState((prev) => ({ ...prev, orders: [] }));
+    await logoutAccount();
     if (view === 'admin') {
       handleNavigate('storefront', 'top');
     }
@@ -627,6 +659,7 @@ export default function App() {
           onOpenCart={() => setCartOpen(true)}
           onOpenCustomerAuth={() => openCustomerAuth(null)}
           onSignOut={() => void handleSignOut()}
+          onSecretAdminTrigger={handleOpenStaffPortal}
         />
 
         <main className="flex-1">
@@ -720,6 +753,12 @@ export default function App() {
                 setBillJustPlaced(false);
               }}
             />
+          ) : authChecking ? (
+            <section className="py-20 bg-canvas min-h-[70vh] flex items-center justify-center">
+              <p className="text-sm font-medium text-ink-secondary">
+                Restoring your session…
+              </p>
+            </section>
           ) : (
             <AdminLoginView
               adminConfigured={adminConfigured}
@@ -738,7 +777,11 @@ export default function App() {
           ))}
         </main>
 
-        <SiteFooter settings={state.settings} onNavigate={handleNavigate} />
+        <SiteFooter
+          settings={state.settings}
+          onNavigate={handleNavigate}
+          onSecretAdminTrigger={handleOpenStaffPortal}
+        />
       </div>
 
       {/* Generated Order Bill Modal (Auto-opened after checkout or from View Bill) */}
@@ -803,6 +846,8 @@ export default function App() {
           <span>{toast}</span>
         </div>
       )}
+
+      <OfflineIndicator />
 
       {/* Slim Floating Checkout Trigger on Storefront (Mobile Only, <= 48px) */}
       {view === 'storefront' && cartCount > 0 && !cartOpen && (

@@ -29,6 +29,71 @@ const LEGACY_STATE_KEYS = [
   'sadhana_foods_web_state_v3',
 ];
 const LOCAL_CART_KEY = 'sadhana_foods_web_cart_v1';
+const MOBILE_SERVER_URL_KEY = 'sadhana_foods_mobile_api_url_v1';
+
+export function isNativeMobileShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  return window.location.protocol === 'capacitor:';
+}
+
+function normalizeServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Enter a valid backend URL starting with https://');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocalDev =
+    host === 'localhost' || host === '127.0.0.1' || host === '10.0.2.2';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalDev)) {
+    throw new Error('Backend server URL must use https:// for security.');
+  }
+  return parsed.origin;
+}
+
+export function getApiBaseUrl(): string {
+  const envUrl = (import.meta.env.VITE_API_URL || '').trim();
+  if (envUrl) {
+    try {
+      return normalizeServerUrl(envUrl);
+    } catch {
+      return '';
+    }
+  }
+  if (isNativeMobileShell()) {
+    try {
+      const saved = window.localStorage.getItem(MOBILE_SERVER_URL_KEY) || '';
+      return saved ? normalizeServerUrl(saved) : '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function setMobileServerUrl(raw: string): string {
+  const cleaned = raw.trim();
+  if (!cleaned) {
+    window.localStorage.removeItem(MOBILE_SERVER_URL_KEY);
+    return '';
+  }
+  const normalized = normalizeServerUrl(cleaned);
+  window.localStorage.setItem(MOBILE_SERVER_URL_KEY, normalized);
+  return normalized;
+}
+
+export function apiUrl(path: string): string {
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
 
 // Session Bearer token kept strictly in JS/React memory (never localStorage/sessionStorage)
 let memoryAuthToken: string | null = null;
@@ -42,10 +107,29 @@ export function getAuthToken(): string | null {
 }
 
 function withAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...extra,
+  };
   if (memoryAuthToken) {
-    return { ...extra, Authorization: `Bearer ${memoryAuthToken}` };
+    headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
-  return extra;
+  return headers;
+}
+
+function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const existingHeaders =
+    init.headers instanceof Headers
+      ? Object.fromEntries(init.headers.entries())
+      : Array.isArray(init.headers)
+        ? Object.fromEntries(init.headers)
+        : (init.headers ?? {});
+
+  return fetch(apiUrl(path), {
+    ...init,
+    credentials: 'include',
+    headers: withAuthHeaders(existingHeaders as Record<string, string>),
+  });
 }
 
 export function loadCachedState(): SadhanaState {
@@ -142,8 +226,8 @@ export interface AuthSessionResponse {
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatus> {
-  const res = await fetch('/api/auth/status', {
-    headers: withAuthHeaders({ Accept: 'application/json' }),
+  const res = await apiFetch('/api/auth/status', {
+    headers: { Accept: 'application/json' },
   });
   return parseJson<AuthStatus>(res);
 }
@@ -154,7 +238,7 @@ export async function registerCustomerAccount(payload: {
   email?: string;
   password: string;
 }): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/customer/register', {
+  const res = await apiFetch('/api/auth/customer/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -168,7 +252,7 @@ export async function loginCustomerAccount(payload: {
   identifier: string;
   password: string;
 }): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/customer/login', {
+  const res = await apiFetch('/api/auth/customer/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -183,7 +267,7 @@ export async function setupAdminAccount(payload: {
   name?: string;
   password: string;
 }): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/admin/setup', {
+  const res = await apiFetch('/api/auth/admin/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -197,7 +281,7 @@ export async function loginAdminAccount(payload: {
   email: string;
   password: string;
 }): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/admin/login', {
+  const res = await apiFetch('/api/auth/admin/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -207,9 +291,19 @@ export async function loginAdminAccount(payload: {
   return data;
 }
 
+export async function logoutAccount(): Promise<void> {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // Still clear local in-memory state if offline
+  } finally {
+    setAuthToken(null);
+  }
+}
+
 export async function fetchServerState(): Promise<SadhanaState> {
-  const res = await fetch('/api/state', {
-    headers: withAuthHeaders({ Accept: 'application/json' }),
+  const res = await apiFetch('/api/state', {
+    headers: { Accept: 'application/json' },
   });
   const state = await parseJson<SadhanaState>(res);
   saveCachedState(state);
@@ -228,9 +322,9 @@ export interface PlaceOrderPayload {
 export async function submitOrder(
   payload: PlaceOrderPayload,
 ): Promise<{ order: Order; state: SadhanaState }> {
-  const res = await fetch('/api/orders', {
+  const res = await apiFetch('/api/orders', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   const data = await parseJson<{ order: Order; state: SadhanaState }>(res);
@@ -242,9 +336,9 @@ export async function patchOrderStatus(
   orderId: string,
   status: OrderStatus,
 ): Promise<{ order: Order; state: SadhanaState }> {
-  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+  const res = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status }),
   });
   const data = await parseJson<{ order: Order; state: SadhanaState }>(res);
@@ -253,9 +347,8 @@ export async function patchOrderStatus(
 }
 
 export async function deleteOrder(orderId: string): Promise<{ state: SadhanaState }> {
-  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+  const res = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   const data = await parseJson<{ state: SadhanaState }>(res);
   saveCachedState(data.state);
@@ -265,9 +358,9 @@ export async function deleteOrder(orderId: string): Promise<{ state: SadhanaStat
 export async function createMenuDish(
   dish: Omit<MenuItem, 'id'>,
 ): Promise<{ item: MenuItem; state: SadhanaState }> {
-  const res = await fetch('/api/menu', {
+  const res = await apiFetch('/api/menu', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(dish),
   });
   const data = await parseJson<{ item: MenuItem; state: SadhanaState }>(res);
@@ -279,9 +372,9 @@ export async function updateMenuDish(
   id: number,
   patch: Partial<Omit<MenuItem, 'id'>>,
 ): Promise<{ item: MenuItem; state: SadhanaState }> {
-  const res = await fetch(`/api/menu/${id}`, {
+  const res = await apiFetch(`/api/menu/${id}`, {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   const data = await parseJson<{ item: MenuItem; state: SadhanaState }>(res);
@@ -290,9 +383,8 @@ export async function updateMenuDish(
 }
 
 export async function deleteMenuDish(id: number): Promise<{ state: SadhanaState }> {
-  const res = await fetch(`/api/menu/${id}`, {
+  const res = await apiFetch(`/api/menu/${id}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   const data = await parseJson<{ state: SadhanaState }>(res);
   saveCachedState(data.state);
@@ -300,9 +392,8 @@ export async function deleteMenuDish(id: number): Promise<{ state: SadhanaState 
 }
 
 export async function resetDefaultMenu(): Promise<{ state: SadhanaState }> {
-  const res = await fetch('/api/menu/reset', {
+  const res = await apiFetch('/api/menu/reset', {
     method: 'POST',
-    headers: withAuthHeaders(),
   });
   const data = await parseJson<{ state: SadhanaState }>(res);
   saveCachedState(data.state);
@@ -320,9 +411,9 @@ export interface SubmitReviewPayload {
 export async function submitReview(
   payload: SubmitReviewPayload,
 ): Promise<{ review: Review; state: SadhanaState }> {
-  const res = await fetch('/api/reviews', {
+  const res = await apiFetch('/api/reviews', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   const data = await parseJson<{ review: Review; state: SadhanaState }>(res);
@@ -331,9 +422,8 @@ export async function submitReview(
 }
 
 export async function deleteReview(reviewId: string): Promise<{ state: SadhanaState }> {
-  const res = await fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+  const res = await apiFetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   const data = await parseJson<{ state: SadhanaState }>(res);
   saveCachedState(data.state);
@@ -343,9 +433,9 @@ export async function deleteReview(reviewId: string): Promise<{ state: SadhanaSt
 export async function updateStoreSettings(
   patch: Partial<StoreSettings>,
 ): Promise<{ settings: StoreSettings; state: SadhanaState }> {
-  const res = await fetch('/api/settings', {
+  const res = await apiFetch('/api/settings', {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   const data = await parseJson<{ settings: StoreSettings; state: SadhanaState }>(res);
@@ -369,9 +459,9 @@ export interface RecipePayload {
 export async function createRecipe(
   payload: RecipePayload,
 ): Promise<{ recipe: Recipe; state: SadhanaState }> {
-  const res = await fetch('/api/recipes', {
+  const res = await apiFetch('/api/recipes', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJson<{ recipe: Recipe; state: SadhanaState }>(res);
@@ -381,26 +471,24 @@ export async function updateRecipe(
   id: string,
   patch: Partial<RecipePayload>,
 ): Promise<{ recipe: Recipe; state: SadhanaState }> {
-  const res = await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/recipes/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   return parseJson<{ recipe: Recipe; state: SadhanaState }>(res);
 }
 
 export async function deleteRecipe(id: string): Promise<{ state: SadhanaState }> {
-  const res = await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/recipes/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ state: SadhanaState }>(res);
 }
 
 export async function resetDefaultRecipes(): Promise<{ state: SadhanaState }> {
-  const res = await fetch('/api/recipes/reset', {
+  const res = await apiFetch('/api/recipes/reset', {
     method: 'POST',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ state: SadhanaState }>(res);
 }
@@ -418,9 +506,9 @@ export interface InventoryItemPayload {
 export async function createInventoryItem(
   payload: InventoryItemPayload,
 ): Promise<{ item: InventoryItem; state: SadhanaState }> {
-  const res = await fetch('/api/inventory', {
+  const res = await apiFetch('/api/inventory', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJson<{ item: InventoryItem; state: SadhanaState }>(res);
@@ -430,9 +518,9 @@ export async function updateInventoryItem(
   id: string,
   patch: Partial<InventoryItemPayload>,
 ): Promise<{ item: InventoryItem; state: SadhanaState }> {
-  const res = await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/inventory/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   return parseJson<{ item: InventoryItem; state: SadhanaState }>(res);
@@ -442,26 +530,24 @@ export async function adjustInventoryStock(
   id: string,
   delta: number,
 ): Promise<{ item: InventoryItem; state: SadhanaState }> {
-  const res = await fetch(`/api/inventory/${encodeURIComponent(id)}/adjust`, {
+  const res = await apiFetch(`/api/inventory/${encodeURIComponent(id)}/adjust`, {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ delta }),
   });
   return parseJson<{ item: InventoryItem; state: SadhanaState }>(res);
 }
 
 export async function deleteInventoryItem(id: string): Promise<{ state: SadhanaState }> {
-  const res = await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/inventory/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ state: SadhanaState }>(res);
 }
 
 export async function resetDefaultInventory(): Promise<{ state: SadhanaState }> {
-  const res = await fetch('/api/inventory/reset', {
+  const res = await apiFetch('/api/inventory/reset', {
     method: 'POST',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ state: SadhanaState }>(res);
 }
@@ -481,9 +567,9 @@ export interface CulinaryPrepPayload {
 export async function createCulinaryTask(
   payload: CulinaryPrepPayload,
 ): Promise<{ task: CulinaryPrepTask; state: SadhanaState }> {
-  const res = await fetch('/api/culinary', {
+  const res = await apiFetch('/api/culinary', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJson<{ task: CulinaryPrepTask; state: SadhanaState }>(res);
@@ -493,26 +579,24 @@ export async function updateCulinaryTask(
   id: string,
   patch: Partial<CulinaryPrepPayload>,
 ): Promise<{ task: CulinaryPrepTask; state: SadhanaState }> {
-  const res = await fetch(`/api/culinary/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/culinary/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   return parseJson<{ task: CulinaryPrepTask; state: SadhanaState }>(res);
 }
 
 export async function deleteCulinaryTask(id: string): Promise<{ state: SadhanaState }> {
-  const res = await fetch(`/api/culinary/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/culinary/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ state: SadhanaState }>(res);
 }
 
 export async function resetDefaultCulinary(): Promise<{ state: SadhanaState }> {
-  const res = await fetch('/api/culinary/reset', {
+  const res = await apiFetch('/api/culinary/reset', {
     method: 'POST',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ state: SadhanaState }>(res);
 }
@@ -544,17 +628,17 @@ export async function scanItemsFromImage(payload: {
   mimeType: string;
   imageBase64: string;
 }): Promise<ScanMenuResponse | ScanInventoryResponse> {
-  const res = await fetch('/api/admin/scan-items', {
+  const res = await apiFetch('/api/admin/scan-items', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJson<ScanMenuResponse | ScanInventoryResponse>(res);
 }
 
 export async function fetchAdminDirectory(): Promise<AdminDirectory> {
-  const res = await fetch('/api/admin/admins', {
-    headers: withAuthHeaders({ Accept: 'application/json' }),
+  const res = await apiFetch('/api/admin/admins', {
+    headers: { Accept: 'application/json' },
   });
   return parseJson<AdminDirectory>(res);
 }
@@ -564,9 +648,9 @@ export async function createKitchenAdmin(payload: {
   email: string;
   password: string;
 }): Promise<{ kitchenAdmin: KitchenAdminAccount; directory: AdminDirectory }> {
-  const res = await fetch('/api/admin/admins', {
+  const res = await apiFetch('/api/admin/admins', {
     method: 'POST',
-    headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJson<{ kitchenAdmin: KitchenAdminAccount; directory: AdminDirectory }>(res);
@@ -575,9 +659,8 @@ export async function createKitchenAdmin(payload: {
 export async function deleteKitchenAdmin(
   id: string,
 ): Promise<{ directory: AdminDirectory }> {
-  const res = await fetch(`/api/admin/admins/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/admin/admins/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: withAuthHeaders(),
   });
   return parseJson<{ directory: AdminDirectory }>(res);
 }
