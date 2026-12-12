@@ -5,7 +5,7 @@ import App from './App.tsx';
 import { isNativeMobileShell } from './lib/sadhanaApi.ts';
 import './index.css';
 
-if (!isNativeMobileShell()) {
+if (import.meta.env.PROD && !isNativeMobileShell()) {
   registerSW({ immediate: true });
 }
 

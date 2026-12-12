@@ -87,16 +87,13 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "8aec089b18615ecbf61ee5ff3cd21071"
   }, {
     "url": "index.html",
-    "revision": "f0e0bae15e1a6fecaf0ab0cc6735dfd3"
+    "revision": "17f8119c5da7ad13488e2d9aa9a2eb6f"
   }, {
     "url": "favicon.ico",
     "revision": "b31736d0f1bf29f280e210745cc1c3ee"
   }, {
     "url": "apple-touch-icon.png",
     "revision": "4c92a04e5365c31f9ba0df2b835bc8e0"
-  }, {
-    "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
-    "revision": null
   }, {
     "url": "assets/wok_fried_rice_1796653986986-3iR4dbFi.jpg",
     "revision": null
@@ -122,7 +119,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/index-scd9uB5p.css",
     "revision": null
   }, {
-    "url": "assets/index-Dt4jo533.js",
+    "url": "assets/index-Ct6V8f3d.js",
     "revision": null
   }, {
     "url": "assets/hyderabadi_dum_biryani_1796653982545-Cp-wiYf-.jpg",

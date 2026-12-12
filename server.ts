@@ -2173,10 +2173,15 @@ async function startServer() {
           next();
           return;
         }
-        const safeClientCode = transformed.code.replace(
-          'transport.connect(createHMRHandler(handleMessage));',
-          '/* HMR disabled: WebSocket connect skipped */',
-        );
+        const safeClientCode = transformed.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR disabled: WebSocket connect skipped */',
+          )
+          .replace(
+            'throw new SendBeforeConnectError("send was called before connect");',
+            'return;',
+          );
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.send(safeClientCode);
       } catch {
