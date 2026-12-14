@@ -402,6 +402,7 @@ export async function resetDefaultMenu(): Promise<{ state: SadhanaState }> {
 
 export interface SubmitReviewPayload {
   authorName: string;
+  authorPhone?: string;
   rating: 1 | 2 | 3 | 4 | 5;
   dishId?: number;
   orderMode?: 'Dine-in' | 'Takeaway' | 'Delivery';

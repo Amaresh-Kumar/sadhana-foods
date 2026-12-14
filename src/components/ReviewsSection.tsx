@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, MessageSquarePlus, Star, X } from 'lucide-react';
 import type { SubmitReviewPayload } from '../lib/sadhanaApi.ts';
+import {
+  validateRealFullName,
+  validateRealMobileNumber,
+} from '../lib/validation.ts';
 import type { AuthUser, MenuItem, Review } from '../types/sadhana.ts';
 
 interface ReviewsSectionProps {
@@ -69,6 +73,7 @@ export function ReviewsSection({
 
   // Review composer state
   const [authorName, setAuthorName] = useState(authUser?.name ?? '');
+  const [authorPhone, setAuthorPhone] = useState(authUser?.phone ?? '');
   const [rating, setRating] = useState<1 | 2 | 3 | 4 | 5>(5);
   const [selectedDishId, setSelectedDishId] = useState<string>('');
   const [orderMode, setOrderMode] = useState<'Dine-in' | 'Takeaway' | 'Delivery'>(
@@ -82,7 +87,10 @@ export function ReviewsSection({
     if (authUser?.name && !authorName.trim()) {
       setAuthorName(authUser.name);
     }
-  }, [authUser, authorName]);
+    if (authUser?.phone && !authorPhone.trim()) {
+      setAuthorPhone(authUser.phone);
+    }
+  }, [authUser, authorName, authorPhone]);
 
   const dishById = useMemo(() => {
     const map = new Map<number, MenuItem>();
@@ -155,6 +163,9 @@ export function ReviewsSection({
     if (authUser?.name && !authorName.trim()) {
       setAuthorName(authUser.name);
     }
+    if (authUser?.phone && !authorPhone.trim()) {
+      setAuthorPhone(authUser.phone);
+    }
     setFormError(null);
     setFormOpen((prev) => !prev);
   };
@@ -163,13 +174,22 @@ export function ReviewsSection({
     e.preventDefault();
     setFormError(null);
 
-    const trimmedName = authorName.trim();
-    const trimmedComment = comment.trim();
-
-    if (trimmedName.length < 2) {
-      setFormError('Please enter your name (at least 2 characters).');
+    const nameCheck = validateRealFullName(authorName);
+    if (!nameCheck.valid) {
+      setFormError(nameCheck.error ?? 'Please enter your real full name.');
       return;
     }
+
+    const phoneCandidate = authUser?.phone || authorPhone;
+    const phoneCheck = validateRealMobileNumber(phoneCandidate);
+    if (!phoneCheck.valid) {
+      setFormError(
+        phoneCheck.error ?? 'Please enter a valid 10-digit mobile number.',
+      );
+      return;
+    }
+
+    const trimmedComment = comment.trim();
     if (trimmedComment.length < 8) {
       setFormError('Please share at least 8 characters about your experience.');
       return;
@@ -179,7 +199,8 @@ export function ReviewsSection({
     try {
       const parsedDishId = selectedDishId ? Number(selectedDishId) : undefined;
       await onSubmitReview({
-        authorName: trimmedName,
+        authorName: nameCheck.cleaned,
+        authorPhone: phoneCheck.digits,
         rating,
         dishId: parsedDishId && Number.isInteger(parsedDishId) ? parsedDishId : undefined,
         orderMode,
@@ -416,23 +437,50 @@ export function ReviewsSection({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label
-                  htmlFor="review-author-name"
-                  className="block text-xs font-semibold text-ink mb-1.5"
-                >
-                  Your name
-                </label>
-                <input
-                  id="review-author-name"
-                  type="text"
-                  maxLength={60}
-                  value={authorName}
-                  onChange={(e) => setAuthorName(e.target.value)}
-                  placeholder="e.g. Ananya Rao"
-                  required
-                  className="w-full h-11 px-3.5 rounded-lg bg-surface border border-hairline-strong text-sm text-ink focus:outline-none focus:border-crimson"
-                />
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="review-author-name"
+                    className="block text-xs font-semibold text-ink mb-1.5"
+                  >
+                    Your full name <span className="text-crimson">*</span>
+                  </label>
+                  <input
+                    id="review-author-name"
+                    type="text"
+                    maxLength={80}
+                    value={authorName}
+                    onChange={(e) => setAuthorName(e.target.value)}
+                    placeholder="e.g. Ananya Rao"
+                    required
+                    className="w-full h-11 px-3.5 rounded-lg bg-surface border border-hairline-strong text-sm text-ink focus:outline-none focus:border-crimson"
+                  />
+                </div>
+
+                {!authUser?.phone && (
+                  <div>
+                    <label
+                      htmlFor="review-author-phone"
+                      className="block text-xs font-semibold text-ink mb-1.5"
+                    >
+                      Mobile number <span className="text-crimson">*</span>
+                    </label>
+                    <input
+                      id="review-author-phone"
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="tel"
+                      value={authorPhone}
+                      onChange={(e) => setAuthorPhone(e.target.value)}
+                      placeholder="e.g. 98450 12345"
+                      required
+                      className="w-full h-11 px-3.5 rounded-lg bg-surface border border-hairline-strong text-sm text-ink focus:outline-none focus:border-crimson tabular-nums"
+                    />
+                    <p className="mt-1 text-[11px] text-ink-muted">
+                      Verified privately · never shown publicly
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="md:col-span-2">

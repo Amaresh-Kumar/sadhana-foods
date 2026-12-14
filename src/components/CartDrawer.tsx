@@ -11,9 +11,21 @@ import {
   X,
 } from 'lucide-react';
 import { formatINR } from '../data/defaultSadhana.ts';
+import {
+  validateRealFullName,
+  validateRealMobileNumber,
+} from '../lib/validation.ts';
 import type { AuthUser, MenuItem, OrderType, StoreSettings } from '../types/sadhana.ts';
 import { DeliveryPlatformMark } from './DeliveryPlatformMark.tsx';
 import { DietaryMark } from './DietaryMark.tsx';
+
+export interface PendingOrderDraft {
+  customer: string;
+  phone: string;
+  orderType: OrderType;
+  deliveryAddress?: string;
+  notes: string;
+}
 
 interface CartDrawerProps {
   open: boolean;
@@ -21,19 +33,19 @@ interface CartDrawerProps {
   cart: Record<number, number>;
   settings: StoreSettings;
   authUser: AuthUser | null;
+  authChecking?: boolean;
   businessOpen: boolean;
   submitting: boolean;
   onClose: () => void;
   onChangeQty: (id: number, delta: number) => void;
   onClearCart: () => void;
-  onOpenCustomerAuth: () => void;
-  onPlaceOrder: (details: {
-    customer: string;
-    phone: string;
-    orderType: OrderType;
-    deliveryAddress?: string;
-    notes: string;
-  }) => Promise<string | null>;
+  onOpenCustomerAuth: (options?: {
+    name?: string;
+    phone?: string;
+    mode?: 'login' | 'register';
+    pendingOrder?: PendingOrderDraft;
+  }) => void;
+  onPlaceOrder: (details: PendingOrderDraft) => Promise<string | null>;
 }
 
 export function CartDrawer({
@@ -42,6 +54,7 @@ export function CartDrawer({
   cart,
   settings,
   authUser,
+  authChecking = false,
   businessOpen,
   submitting,
   onClose,
@@ -121,13 +134,14 @@ export function CartDrawer({
       );
       return;
     }
-    if (!authUser) {
-      onOpenCustomerAuth();
+    const nameCheck = validateRealFullName(customer);
+    if (!nameCheck.valid) {
+      setError(nameCheck.error ?? 'Please enter your real full name.');
       return;
     }
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 10) {
-      setError('Please enter a valid 10-digit mobile number for order updates.');
+    const phoneCheck = validateRealMobileNumber(phone);
+    if (!phoneCheck.valid) {
+      setError(phoneCheck.error ?? 'Please enter a valid 10-digit mobile number for order updates.');
       return;
     }
     if (orderType === 'Delivery' && deliveryAddress.trim().length < 5) {
@@ -135,13 +149,25 @@ export function CartDrawer({
       return;
     }
 
-    const errMsg = await onPlaceOrder({
-      customer: customer.trim() || 'Guest',
-      phone: phone.trim(),
+    const draft: PendingOrderDraft = {
+      customer: nameCheck.cleaned,
+      phone: phoneCheck.digits,
       orderType,
       deliveryAddress: orderType === 'Delivery' ? deliveryAddress.trim() : undefined,
       notes: notes.trim(),
-    });
+    };
+
+    if (!authUser) {
+      onOpenCustomerAuth({
+        name: nameCheck.cleaned,
+        phone: phoneCheck.digits,
+        mode: 'register',
+        pendingOrder: draft,
+      });
+      return;
+    }
+
+    const errMsg = await onPlaceOrder(draft);
 
     if (errMsg) {
       setError(errMsg);
@@ -377,15 +403,20 @@ export function CartDrawer({
                     htmlFor="checkout-name"
                     className="block text-xs font-semibold text-ink mb-1.5"
                   >
-                    Your name
+                    Your full name <span className="text-crimson">*</span>
                   </label>
                   <input
                     id="checkout-name"
                     type="text"
+                    autoComplete="name"
                     value={customer}
-                    onChange={(e) => setCustomer(e.target.value)}
-                    placeholder="Guest"
+                    onChange={(e) => {
+                      setCustomer(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="e.g. Rahul Sharma"
                     maxLength={80}
+                    required
                     className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors"
                   />
                 </div>
@@ -401,12 +432,13 @@ export function CartDrawer({
                     id="checkout-phone"
                     type="tel"
                     inputMode="numeric"
+                    autoComplete="tel"
                     value={phone}
                     onChange={(e) => {
                       setPhone(e.target.value);
                       if (error) setError(null);
                     }}
-                    placeholder="e.g. 98765 43210"
+                    placeholder="e.g. 98450 12345"
                     required
                     className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors tabular-nums"
                   />
@@ -515,15 +547,38 @@ export function CartDrawer({
                       : `Place ${orderType.toLowerCase()} order · ${formatINR(orderTotal)}`}
                   </span>
                 </button>
-              ) : (
+              ) : authChecking ? (
                 <button
                   type="button"
-                  onClick={onOpenCustomerAuth}
-                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[48px] rounded-lg bg-crimson text-white text-sm font-semibold hover:bg-crimson-hover transition-colors tabular-nums"
+                  disabled
+                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[48px] rounded-lg bg-surface-muted text-ink-muted text-sm font-semibold cursor-wait tabular-nums"
                 >
-                  <Lock className="w-4 h-4" />
-                  <span>Sign in to order · {formatINR(orderTotal)}</span>
+                  <span>Restoring your session…</span>
                 </button>
+              ) : (
+                <div className="space-y-2">
+                  <button
+                    type="submit"
+                    disabled={submitting || !businessOpen || unavailableInBag.length > 0}
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[48px] rounded-lg bg-crimson text-white text-sm font-semibold hover:bg-crimson-hover disabled:bg-surface-muted disabled:text-ink-muted disabled:cursor-not-allowed transition-colors tabular-nums"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>Continue &amp; place order · {formatINR(orderTotal)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCustomerAuth({
+                        name: customer.trim(),
+                        phone: phone.trim(),
+                        mode: 'login',
+                      })
+                    }
+                    className="w-full text-center text-xs font-medium text-ink-secondary hover:text-crimson transition-colors"
+                  >
+                    Already registered? Sign in once
+                  </button>
+                </div>
               )}
 
               <p className="text-[11px] text-ink-muted text-center">

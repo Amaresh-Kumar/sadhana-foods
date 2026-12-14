@@ -21,6 +21,11 @@ import {
   ORDER_STATUSES,
   RECIPE_CATEGORIES,
 } from './src/data/defaultSadhana.ts';
+import {
+  normalizeMobileNumber,
+  validateRealFullName,
+  validateRealMobileNumber,
+} from './src/lib/validation.ts';
 import type {
   AdminDirectory,
   AdminTier,
@@ -103,6 +108,8 @@ interface TokenClaims {
   role: UserRole;
   adminTier?: AdminTier;
   name: string;
+  phone?: string;
+  email?: string;
 }
 
 type AuthedRequest = Request & { authUser?: AuthUser | null; authViaCookie?: boolean };
@@ -162,11 +169,7 @@ function safeEquals(a: string, b: string): boolean {
 const DUMMY_HASH = hashPassword('sadhana-timing-guard-placeholder');
 
 function normalizePhoneDigits(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (digits.length === 12 && digits.startsWith('91')) {
-    return digits.slice(2);
-  }
-  return digits;
+  return normalizeMobileNumber(raw);
 }
 
 function getEnvAdminPasscode(): string {
@@ -230,6 +233,8 @@ function signAuthToken(user: AuthUser): string {
     role: user.role,
     adminTier: user.adminTier,
     name: user.name,
+    phone: user.phone,
+    email: user.email,
   };
   return jwt.sign(claims, TOKEN_SECRET, {
     algorithm: 'HS256',
@@ -355,14 +360,32 @@ function resolveUserFromToken(token: string): AuthUser | null {
     }
 
     const customer = store.customers.find((c) => c.id === decoded.sub);
-    if (!customer) return null;
-    return {
-      id: customer.id,
-      role: 'customer',
-      name: customer.name,
-      phone: customer.phone,
-      email: customer.email,
-    };
+    if (customer) {
+      return {
+        id: customer.id,
+        role: 'customer',
+        name: customer.name,
+        phone: customer.phone,
+        email: customer.email,
+      };
+    }
+
+    // Rehydrate verified customer from signed session token if ephemeral storage restarted
+    if (typeof decoded.name === 'string' && typeof decoded.phone === 'string') {
+      const nameCheck = validateRealFullName(decoded.name);
+      const phoneCheck = validateRealMobileNumber(decoded.phone);
+      if (nameCheck.valid && phoneCheck.valid) {
+        return {
+          id: decoded.sub,
+          role: 'customer',
+          name: nameCheck.cleaned,
+          phone: phoneCheck.digits,
+          email: typeof decoded.email === 'string' ? decoded.email : undefined,
+        };
+      }
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -499,12 +522,29 @@ function scopeStateForUser(state: SadhanaState, user: AuthUser | null | undefine
 
 // Validation schemas
 const customerRegisterSchema = z.object({
-  name: z.string().trim().min(2, 'Enter your full name.').max(80),
+  name: z
+    .string()
+    .trim()
+    .superRefine((v, ctx) => {
+      const check = validateRealFullName(v);
+      if (!check.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: check.error ?? 'Enter your real full name.',
+        });
+      }
+    }),
   phone: z
     .string()
     .trim()
-    .refine((v) => normalizePhoneDigits(v).length >= 10 && normalizePhoneDigits(v).length <= 15, {
-      message: 'Enter a valid 10-digit mobile number.',
+    .superRefine((v, ctx) => {
+      const check = validateRealMobileNumber(v);
+      if (!check.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: check.error ?? 'Enter a valid 10-digit mobile number.',
+        });
+      }
     }),
   email: z
     .string()
@@ -548,14 +588,8 @@ const createKitchenAdminSchema = z.object({
 });
 
 const createOrderSchema = z.object({
-  customer: z.string().trim().min(1).max(80).optional(),
-  phone: z
-    .string()
-    .trim()
-    .refine((v) => v.replace(/\D/g, '').length >= 10, {
-      message: 'Please enter a valid 10-digit mobile number.',
-    })
-    .optional(),
+  customer: z.string().trim().min(2).max(80).optional(),
+  phone: z.string().trim().max(24).optional(),
   orderType: z.enum(['Dine-in', 'Delivery']).default('Delivery'),
   deliveryAddress: z.string().trim().max(240).optional(),
   notes: z.string().trim().max(240).optional(),
@@ -574,7 +608,19 @@ const updateOrderStatusSchema = z.object({
 });
 
 const createReviewSchema = z.object({
-  authorName: z.string().trim().min(2, 'Enter your name (at least 2 characters).').max(60),
+  authorName: z
+    .string()
+    .trim()
+    .superRefine((v, ctx) => {
+      const check = validateRealFullName(v);
+      if (!check.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: check.error ?? 'Enter your real full name.',
+        });
+      }
+    }),
+  authorPhone: z.string().trim().max(24).optional(),
   rating: z.number().int().min(1).max(5),
   dishId: z.number().int().positive().optional(),
   orderMode: z.enum(['Dine-in', 'Takeaway', 'Delivery']).optional(),
@@ -1231,9 +1277,10 @@ async function startServer() {
       return;
     }
 
+    const cleanName = validateRealFullName(parsed.data.name).cleaned;
     const record: StoredCustomerRecord = {
       id: `cust_${crypto.randomUUID()}`,
-      name: parsed.data.name,
+      name: cleanName,
       phone,
       email,
       passwordHash: hashPassword(parsed.data.password),
@@ -1548,12 +1595,20 @@ async function startServer() {
     }
 
     const authUser = req.authUser!;
-    const resolvedCustomerName = parsed.data.customer?.trim() || authUser.name || 'Guest';
-    const resolvedPhone = parsed.data.phone?.trim() || authUser.phone || '';
-    if (resolvedPhone.replace(/\D/g, '').length < 10) {
-      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+    const nameCheck = validateRealFullName(parsed.data.customer ?? authUser.name ?? '');
+    if (!nameCheck.valid) {
+      res.status(400).json({ error: nameCheck.error ?? 'Please enter your real full name.' });
       return;
     }
+    const phoneCheck = validateRealMobileNumber(parsed.data.phone ?? authUser.phone ?? '');
+    if (!phoneCheck.valid) {
+      res.status(400).json({
+        error: phoneCheck.error ?? 'Please enter a valid 10-digit mobile number.',
+      });
+      return;
+    }
+    const resolvedCustomerName = nameCheck.cleaned;
+    const resolvedPhone = phoneCheck.digits;
 
     const lineItems: Order['items'] = [];
     for (const reqItem of parsed.data.items) {
@@ -1761,12 +1816,24 @@ async function startServer() {
       dishName = dish.name;
     }
 
-    const now = new Date();
     const authUser = req.authUser;
+    const phoneSource = parsed.data.authorPhone?.trim() || authUser?.phone || '';
+    const phoneCheck = validateRealMobileNumber(phoneSource);
+    if (!phoneCheck.valid) {
+      res.status(400).json({
+        error:
+          phoneCheck.error ??
+          'Please enter a valid 10-digit mobile number to submit your review.',
+      });
+      return;
+    }
+
+    const now = new Date();
     const isCustomer = authUser?.role === 'customer';
+    const cleanAuthorName = validateRealFullName(parsed.data.authorName).cleaned;
     const newReview: Review = {
       id: `rev-${crypto.randomUUID().slice(0, 8)}`,
-      authorName: parsed.data.authorName,
+      authorName: cleanAuthorName,
       rating: parsed.data.rating as Review['rating'],
       dishId: parsed.data.dishId,
       dishName,

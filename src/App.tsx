@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ShoppingBag } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { AdminLoginView } from './components/AdminLoginView.tsx';
-import { CartDrawer } from './components/CartDrawer.tsx';
+import { CartDrawer, type PendingOrderDraft } from './components/CartDrawer.tsx';
 import { CustomerAuthModal } from './components/CustomerAuthModal.tsx';
 import { DishDetailModal } from './components/DishDetailModal.tsx';
 import { MenuCatalogSection } from './components/MenuCatalogSection.tsx';
@@ -64,7 +64,6 @@ import type {
   MenuItem,
   Order,
   OrderStatus,
-  OrderType,
   SadhanaState,
   StoreSettings,
 } from './types/sadhana.ts';
@@ -112,6 +111,12 @@ export default function App() {
   const [adminConfigured, setAdminConfigured] = useState<boolean>(true);
   const [customerAuthOpen, setCustomerAuthOpen] = useState(false);
   const [customerAuthContext, setCustomerAuthContext] = useState<string | null>(null);
+  const [customerAuthInitialMode, setCustomerAuthInitialMode] = useState<'login' | 'register'>('login');
+  const [customerAuthPrefill, setCustomerAuthPrefill] = useState<{ name: string; phone: string }>({
+    name: '',
+    phone: '',
+  });
+  const [pendingOrderDraft, setPendingOrderDraft] = useState<PendingOrderDraft | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [selectedDish, setSelectedDish] = useState<MenuItem | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
@@ -136,27 +141,39 @@ export default function App() {
     saveCachedCart(cart);
   }, [cart]);
 
-  // Fetch live auth status & role-scoped state from Express API
+  // Fetch live auth status & role-scoped state from Express API (with transient wakeup retries)
   const syncState = useCallback(async (quiet = true) => {
     if (!quiet) setRefreshing(true);
+    const maxAttempts = quiet ? 3 : 1;
     try {
-      const [authStatus, serverState] = await Promise.all([
-        fetchAuthStatus(),
-        fetchServerState(),
-      ]);
-      setAdminConfigured(authStatus.adminConfigured);
-      if (!authStatus.authenticated) {
-        setAuthToken(null);
-        setAuthUser(null);
-      } else {
-        setAuthUser(authStatus.user);
-        if (authStatus.user?.role === 'admin' && authStatus.user.adminTier === 'kitchen_admin') {
-          setAdminPortalMode('kitchen');
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          const [authStatus, serverState] = await Promise.all([
+            fetchAuthStatus(),
+            fetchServerState(),
+          ]);
+          setAdminConfigured(authStatus.adminConfigured);
+          if (!authStatus.authenticated) {
+            setAuthToken(null);
+            setAuthUser(null);
+          } else {
+            setAuthUser(authStatus.user);
+            if (
+              authStatus.user?.role === 'admin' &&
+              authStatus.user.adminTier === 'kitchen_admin'
+            ) {
+              setAdminPortalMode('kitchen');
+            }
+          }
+          setState(serverState);
+          return;
+        } catch {
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => window.setTimeout(resolve, 1200));
+          }
         }
       }
-      setState(serverState);
-    } catch {
-      // Retain cached public menu/settings if temporarily offline
+      // Retain cached public menu/settings if offline or server unreachable
     } finally {
       setAuthChecking(false);
       if (!quiet) setRefreshing(false);
@@ -223,21 +240,103 @@ export default function App() {
     }
   }, [authUser?.adminTier, adminPortalMode]);
 
-  const openCustomerAuth = useCallback((context: string | null = null) => {
-    setCustomerAuthContext(context);
-    setCustomerAuthOpen(true);
-  }, []);
+  const openCustomerAuth = useCallback(
+    (
+      options:
+        | string
+        | {
+            contextMessage?: string | null;
+            initialMode?: 'login' | 'register';
+            prefillName?: string;
+            prefillPhone?: string;
+            pendingOrder?: PendingOrderDraft | null;
+          }
+        | null = null,
+    ) => {
+      if (typeof options === 'string' || options === null) {
+        setCustomerAuthContext(options);
+        setCustomerAuthInitialMode('login');
+        setCustomerAuthPrefill({ name: '', phone: '' });
+        setPendingOrderDraft(null);
+      } else {
+        setCustomerAuthContext(options.contextMessage ?? null);
+        setCustomerAuthInitialMode(options.initialMode ?? 'login');
+        setCustomerAuthPrefill({
+          name: options.prefillName ?? '',
+          phone: options.prefillPhone ?? '',
+        });
+        setPendingOrderDraft(options.pendingOrder ?? null);
+      }
+      setCustomerAuthOpen(true);
+    },
+    [],
+  );
 
   const handleOpenStaffPortal = useCallback(() => {
     setAdminPortalMode((prev) => (authUser?.adminTier === 'kitchen_admin' ? 'kitchen' : prev));
     handleNavigate('admin');
   }, [authUser?.adminTier, handleNavigate]);
 
+  const handlePlaceOrder = useCallback(
+    async (
+      details: PendingOrderDraft,
+      overrideAuthUser?: AuthUser,
+    ): Promise<string | null> => {
+      const activeUser = overrideAuthUser ?? authUser;
+      if (!activeUser) {
+        openCustomerAuth({
+          contextMessage: 'Finish creating your account or sign in once to place this order — we will remember you next time.',
+          initialMode: 'register',
+          prefillName: details.customer,
+          prefillPhone: details.phone,
+          pendingOrder: details,
+        });
+        return 'Please sign in or register once to place your order.';
+      }
+
+      const items = state.menu
+        .filter((m) => (cart[m.id] || 0) > 0)
+        .map((m) => ({ menuItemId: m.id, qty: cart[m.id] }));
+
+      if (items.length === 0) return 'Your bag is empty.';
+
+      setSubmittingOrder(true);
+      try {
+        const res = await submitOrder({
+          customer: details.customer,
+          phone: details.phone,
+          orderType: details.orderType,
+          deliveryAddress: details.deliveryAddress || undefined,
+          notes: details.notes || undefined,
+          items,
+        });
+        setState(res.state);
+        setCart({});
+        setCartOpen(false);
+        setPendingOrderDraft(null);
+        setHighlightedOrderId(res.order.id);
+        setBillOrder(res.order);
+        setBillJustPlaced(true);
+        handleNavigate('orders');
+        showToast(`Order ${res.order.id} placed. Bill generated.`);
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : 'Unable to place order right now.';
+      } finally {
+        setSubmittingOrder(false);
+      }
+    },
+    [authUser, openCustomerAuth, state.menu, cart, handleNavigate, showToast],
+  );
+
   const handleCustomerAuthenticated = useCallback(
     async (user: AuthUser) => {
+      const draftToSubmit = pendingOrderDraft;
       setAuthUser(user);
       setCustomerAuthOpen(false);
       setCustomerAuthContext(null);
+      setCustomerAuthPrefill({ name: '', phone: '' });
+      setPendingOrderDraft(null);
       if (user.role === 'admin') {
         const isKitchen = user.adminTier === 'kitchen_admin';
         const expectedPath = isKitchen ? '/kitchen-admin' : '/admin';
@@ -254,10 +353,24 @@ export default function App() {
         );
         return;
       }
+      if (draftToSubmit) {
+        const orderErr = await handlePlaceOrder(
+          {
+            ...draftToSubmit,
+            customer: user.name || draftToSubmit.customer,
+            phone: user.phone || draftToSubmit.phone,
+          },
+          user,
+        );
+        if (orderErr) {
+          showToast(orderErr);
+        }
+        return;
+      }
       await syncState(true);
       showToast(`Signed in as ${user.name}.`);
     },
-    [syncState, showToast],
+    [pendingOrderDraft, handlePlaceOrder, syncState, showToast],
   );
 
   const handleAdminAuthenticated = useCallback(
@@ -329,53 +442,6 @@ export default function App() {
         (o) => o.status !== 'Completed' && o.status !== 'Cancelled',
       ).length,
     [state.orders],
-  );
-
-  const handlePlaceOrder = useCallback(
-    async (details: {
-      customer: string;
-      phone: string;
-      orderType: OrderType;
-      deliveryAddress?: string;
-      notes: string;
-    }): Promise<string | null> => {
-      if (!authUser) {
-        openCustomerAuth('Sign in or create a customer account to place your order.');
-        return 'Please sign in first.';
-      }
-
-      const items = state.menu
-        .filter((m) => (cart[m.id] || 0) > 0)
-        .map((m) => ({ menuItemId: m.id, qty: cart[m.id] }));
-
-      if (items.length === 0) return 'Your bag is empty.';
-
-      setSubmittingOrder(true);
-      try {
-        const res = await submitOrder({
-          customer: details.customer,
-          phone: details.phone,
-          orderType: details.orderType,
-          deliveryAddress: details.deliveryAddress || undefined,
-          notes: details.notes || undefined,
-          items,
-        });
-        setState(res.state);
-        setCart({});
-        setCartOpen(false);
-        setHighlightedOrderId(res.order.id);
-        setBillOrder(res.order);
-        setBillJustPlaced(true);
-        handleNavigate('orders');
-        showToast(`Order ${res.order.id} placed. Bill generated.`);
-        return null;
-      } catch (err) {
-        return err instanceof Error ? err.message : 'Unable to place order right now.';
-      } finally {
-        setSubmittingOrder(false);
-      }
-    },
-    [authUser, openCustomerAuth, state.menu, cart, handleNavigate, showToast],
   );
 
   // Admin handlers
@@ -652,6 +718,7 @@ export default function App() {
         <TopBar
           view={view}
           authUser={authUser}
+          authChecking={authChecking}
           onNavigate={handleNavigate}
           cartCount={cartCount}
           cartTotal={cartTotal}
@@ -696,6 +763,7 @@ export default function App() {
             orders={state.orders}
             settings={state.settings}
             authUser={authUser}
+            authChecking={authChecking}
             highlightedOrderId={highlightedOrderId}
             refreshing={refreshing}
             onRefresh={() => void syncState(false)}
@@ -798,10 +866,15 @@ export default function App() {
       {/* Customer Sign In / Create Account Modal (Customer-only) */}
       <CustomerAuthModal
         open={customerAuthOpen}
+        initialMode={customerAuthInitialMode}
         contextMessage={customerAuthContext}
+        prefillName={customerAuthPrefill.name}
+        prefillPhone={customerAuthPrefill.phone}
         onClose={() => {
           setCustomerAuthOpen(false);
           setCustomerAuthContext(null);
+          setCustomerAuthPrefill({ name: '', phone: '' });
+          setPendingOrderDraft(null);
         }}
         onAuthenticated={(user) => void handleCustomerAuthenticated(user)}
       />
@@ -824,13 +897,23 @@ export default function App() {
         cart={cart}
         settings={state.settings}
         authUser={authUser}
+        authChecking={authChecking}
         businessOpen={state.settings.businessOpen}
         submitting={submittingOrder}
         onClose={() => setCartOpen(false)}
         onChangeQty={handleChangeQty}
         onClearCart={handleClearCart}
-        onOpenCustomerAuth={() =>
-          openCustomerAuth('Sign in or create a customer account to complete your order.')
+        onOpenCustomerAuth={(opts) =>
+          openCustomerAuth({
+            contextMessage:
+              opts?.mode === 'login'
+                ? 'Sign in once with your mobile number or email — your session stays active.'
+                : 'Save your account once to place this order — you will stay signed in on this device.',
+            initialMode: opts?.mode ?? 'register',
+            prefillName: opts?.name ?? '',
+            prefillPhone: opts?.phone ?? '',
+            pendingOrder: opts?.pendingOrder ?? null,
+          })
         }
         onPlaceOrder={handlePlaceOrder}
       />

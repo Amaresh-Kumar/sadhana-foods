@@ -87,7 +87,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "8aec089b18615ecbf61ee5ff3cd21071"
   }, {
     "url": "index.html",
-    "revision": "17f8119c5da7ad13488e2d9aa9a2eb6f"
+    "revision": "c89ef51679b14b114faabd079bc606ab"
   }, {
     "url": "favicon.ico",
     "revision": "b31736d0f1bf29f280e210745cc1c3ee"
@@ -116,10 +116,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/plain_tandoori_naan_1796655624627-WsG-guCq.jpg",
     "revision": null
   }, {
-    "url": "assets/index-scd9uB5p.css",
+    "url": "assets/index-DutkWHaR.js",
     "revision": null
   }, {
-    "url": "assets/index-Ct6V8f3d.js",
+    "url": "assets/index-CRnXWmBl.css",
     "revision": null
   }, {
     "url": "assets/hyderabadi_dum_biryani_1796653982545-Cp-wiYf-.jpg",

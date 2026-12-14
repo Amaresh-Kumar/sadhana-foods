@@ -5,12 +5,18 @@ import {
   loginCustomerAccount,
   registerCustomerAccount,
 } from '../lib/sadhanaApi.ts';
+import {
+  validateRealFullName,
+  validateRealMobileNumber,
+} from '../lib/validation.ts';
 import type { AuthUser } from '../types/sadhana.ts';
 
 interface CustomerAuthModalProps {
   open: boolean;
   initialMode?: 'login' | 'register';
   contextMessage?: string | null;
+  prefillName?: string;
+  prefillPhone?: string;
   onClose: () => void;
   onAuthenticated: (user: AuthUser) => void;
 }
@@ -19,6 +25,8 @@ export function CustomerAuthModal({
   open,
   initialMode = 'login',
   contextMessage = null,
+  prefillName = '',
+  prefillPhone = '',
   onClose,
   onAuthenticated,
 }: CustomerAuthModalProps) {
@@ -35,6 +43,13 @@ export function CustomerAuthModal({
   useEffect(() => {
     if (!open) return;
     setMode(initialMode);
+    if (prefillName.trim()) {
+      setName(prefillName.trim());
+    }
+    if (prefillPhone.trim()) {
+      setPhone(prefillPhone.trim());
+      setIdentifier(prefillPhone.trim());
+    }
     setError(null);
     setPassword('');
     setShowPassword(false);
@@ -43,7 +58,7 @@ export function CustomerAuthModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, initialMode, onClose]);
+  }, [open, initialMode, prefillName, prefillPhone, onClose]);
 
   if (!open) return null;
 
@@ -52,14 +67,22 @@ export function CustomerAuthModal({
     setError(null);
 
     if (mode === 'login') {
-      if (!identifier.trim() || !password) {
-        setError('Enter your mobile number or email and password.');
+      const trimmedId = identifier.trim();
+      if (!trimmedId || !password) {
+        setError('Enter your real 10-digit mobile number or email and password.');
         return;
+      }
+      if (!trimmedId.includes('@')) {
+        const phoneCheck = validateRealMobileNumber(trimmedId);
+        if (!phoneCheck.valid) {
+          setError(phoneCheck.error ?? 'Enter a valid 10-digit mobile number.');
+          return;
+        }
       }
       setSubmitting(true);
       try {
         const res = await loginCustomerAccount({
-          identifier: identifier.trim(),
+          identifier: trimmedId,
           password,
         });
         setPassword('');
@@ -72,12 +95,14 @@ export function CustomerAuthModal({
       return;
     }
 
-    if (name.trim().length < 2) {
-      setError('Enter your full name.');
+    const nameCheck = validateRealFullName(name);
+    if (!nameCheck.valid) {
+      setError(nameCheck.error ?? 'Enter your real full name.');
       return;
     }
-    if (phone.replace(/\D/g, '').length < 10) {
-      setError('Enter a valid 10-digit mobile number.');
+    const phoneCheck = validateRealMobileNumber(phone);
+    if (!phoneCheck.valid) {
+      setError(phoneCheck.error ?? 'Enter a valid 10-digit mobile number.');
       return;
     }
     if (password.length < 8) {
@@ -88,8 +113,8 @@ export function CustomerAuthModal({
     setSubmitting(true);
     try {
       const res = await registerCustomerAccount({
-        name: name.trim(),
-        phone: phone.trim(),
+        name: nameCheck.cleaned,
+        phone: phoneCheck.digits,
         email: email.trim() || undefined,
         password,
       });
@@ -227,7 +252,7 @@ export function CustomerAuthModal({
                     autoComplete="name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Your name"
+                    placeholder="e.g. Rahul Sharma"
                     required
                     maxLength={80}
                     className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors"
@@ -249,7 +274,7 @@ export function CustomerAuthModal({
                       autoComplete="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="10-digit mobile"
+                      placeholder="e.g. 98450 12345"
                       required
                       className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-hairline-strong text-sm text-ink placeholder:text-ink-muted focus:border-crimson transition-colors tabular-nums"
                     />

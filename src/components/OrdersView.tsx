@@ -7,6 +7,7 @@ interface OrdersViewProps {
   orders: Order[];
   settings: StoreSettings;
   authUser: AuthUser | null;
+  authChecking?: boolean;
   highlightedOrderId: string | null;
   refreshing: boolean;
   onRefresh: () => void;
@@ -51,6 +52,7 @@ export function OrdersView({
   orders,
   settings,
   authUser,
+  authChecking = false,
   highlightedOrderId,
   refreshing,
   onRefresh,
@@ -140,7 +142,13 @@ export function OrdersView({
         </div>
 
         {/* Orders List / Sign-in Gate */}
-        {!authUser ? (
+        {!authUser && authChecking ? (
+          <div className="mt-10 py-16 px-6 rounded-xl bg-surface border border-hairline text-center">
+            <p className="text-sm font-medium text-ink-secondary">
+              Restoring your session…
+            </p>
+          </div>
+        ) : !authUser ? (
           <div className="mt-10 py-16 px-6 rounded-xl bg-surface border border-hairline text-center">
             <div className="w-12 h-12 rounded-xl bg-surface-muted flex items-center justify-center text-crimson mx-auto mb-4">
               <Lock className="w-6 h-6" strokeWidth={1.6} />

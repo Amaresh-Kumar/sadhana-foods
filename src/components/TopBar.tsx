@@ -7,6 +7,7 @@ import { PWAInstallButton } from './PWAInstallButton.tsx';
 interface TopBarProps {
   view: AppView;
   authUser: AuthUser | null;
+  authChecking?: boolean;
   onNavigate: (view: AppView, sectionId?: string) => void;
   cartCount: number;
   cartTotal: number;
@@ -20,6 +21,7 @@ interface TopBarProps {
 export function TopBar({
   view,
   authUser,
+  authChecking = false,
   onNavigate,
   cartCount,
   cartTotal,
@@ -154,6 +156,10 @@ export function TopBar({
                 <span>Sign out</span>
               </button>
             </div>
+          ) : authChecking ? (
+            <span className="hidden sm:inline-flex items-center px-2.5 h-10 text-xs font-medium text-ink-muted whitespace-nowrap">
+              Checking session…
+            </span>
           ) : (
             <button
               type="button"
@@ -260,6 +266,10 @@ export function TopBar({
                 >
                   Sign out ({authUser.name})
                 </button>
+              ) : authChecking ? (
+                <p className="px-3 py-2.5 text-sm font-medium text-ink-muted">
+                  Checking session…
+                </p>
               ) : (
                 <button
                   type="button"
